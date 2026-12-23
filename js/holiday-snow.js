@@ -517,16 +517,25 @@
     grabbedBall.x = pos.x;
     grabbedBall.y = pos.y;
 
+    const floorY = dockTop + dockH - 2;
     const surfY = getSnowSurfaceY(grabbedBall.x);
     if (
-      grabbedBall.x >= dockLeft &&
-      grabbedBall.x <= dockLeft + dockW &&
-      Math.abs(grabbedBall.y + grabbedBall.r - surfY) < 24
+      grabbedBall.x >= dockLeft - grabbedBall.r * 0.5 &&
+      grabbedBall.x <= dockLeft + dockW + grabbedBall.r * 0.5 &&
+      grabbedBall.y + grabbedBall.r >= surfY - 4
     ) {
-      grabbedBall.y = Math.min(grabbedBall.y, surfY - grabbedBall.r * 0.85);
-      const dist = Math.abs(grabbedBall.x - prevX);
-      const dir = Math.sign(grabbedBall.x - prevX) || 1;
-      rollAndGrowBall(grabbedBall, dist, dir);
+      const prevY = grabbedBall.y;
+      grabbedBall.y = Math.min(surfY - grabbedBall.r, floorY - grabbedBall.r);
+      if (Math.abs(prevY - (surfY - grabbedBall.r)) < 40) {
+        const dist = Math.abs(grabbedBall.x - prevX);
+        const dir = Math.sign(grabbedBall.x - prevX) || 1;
+        rollAndGrowBall(grabbedBall, dist, dir);
+        // Re-clamp after radius growth so it stays strictly on top of the floor
+        grabbedBall.y = Math.min(
+          getSnowSurfaceY(grabbedBall.x) - grabbedBall.r,
+          floorY - grabbedBall.r
+        );
+      }
     }
 
     lastPointerX = pos.x;
@@ -676,8 +685,12 @@
 
       if (b.vy > 0 && tryStackBall(b)) continue;
 
+      const floorY =
+        b.x >= dockLeft - b.r * 0.5 && b.x <= dockLeft + dockW + b.r * 0.5
+          ? dockTop + dockH - 2
+          : bgH - 4;
       const surfY = getSnowSurfaceY(b.x);
-      const maxY = surfY - b.r * 0.85;
+      const maxY = Math.min(surfY - b.r, floorY - b.r);
       if (b.y >= maxY) {
         b.y = maxY;
         if (b.vy > 85) {
@@ -693,6 +706,8 @@
         const rolled = Math.abs(b.x - oldX);
         const dir = Math.sign(b.x - oldX) || 1;
         rollAndGrowBall(b, rolled, dir);
+        // Re-clamp after radius growth so the ball never dips into the floor
+        b.y = Math.min(getSnowSurfaceY(b.x) - b.r, floorY - b.r);
       } else {
         b.vx *= 1 - Math.min(0.4, dt * 0.4);
       }

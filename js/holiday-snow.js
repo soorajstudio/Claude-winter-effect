@@ -538,6 +538,9 @@
       }
     }
 
+    // Immediate collision check while dragging so grabbed ball pushes or destroys others
+    resolveBallCollisions(grabbedBall, pointerVX, pointerVY);
+
     lastPointerX = pos.x;
     lastPointerY = pos.y;
   });
@@ -597,6 +600,127 @@
       for (let i = 0; i < cols; i++) heights[i] = 0;
       balls.length = 0;
       snowClods.length = 0;
+    }
+  }
+
+  function destroyBall(b, impactVX, impactVY) {
+    const ballArea = Math.PI * b.r * b.r;
+    const clodCount = Math.max(10, Math.min(28, Math.round(b.r * 1.1)));
+    const snowPerClod = (ballArea * 0.1) / clodCount;
+
+    for (let k = 0; k < clodCount; k++) {
+      const angle = Math.random() * Math.PI * 2;
+      const d = Math.random() * b.r * 0.8;
+      snowClods.push({
+        x: b.x + Math.cos(angle) * d,
+        y: b.y + Math.sin(angle) * d,
+        vx: (impactVX || 0) * 0.35 + (Math.random() - 0.5) * 110,
+        vy: (impactVY || 0) * 0.25 - 30 - Math.random() * 75,
+        r: 2.0 + Math.random() * 3.0,
+        snowAmount: snowPerClod,
+        shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+      });
+    }
+    emitSparks(b.x, b.y, (impactVX || 0) * 0.3, -45, 10, 1.15);
+
+    const above = b.stackAbove;
+    detachBall(b);
+    const idx = balls.indexOf(b);
+    if (idx !== -1) balls.splice(idx, 1);
+    if (above) {
+      above.vy = -20;
+    }
+  }
+
+  function resolveBallCollisions(activeGrabbed, grabVX, grabVY) {
+    for (let i = 0; i < balls.length; i++) {
+      const a = balls[i];
+      if (!a) continue;
+      for (let j = i + 1; j < balls.length; j++) {
+        const b = balls[j];
+        if (!b) continue;
+        if (a.stackBelow === b || b.stackBelow === a) continue;
+
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = a.r + b.r;
+        if (dist >= minDist) continue;
+
+        // Allow gentle vertical placement from above for snowman stacking
+        const aAbove = a.y < b.y - b.r * 0.35 && Math.abs(dx) < b.r * 0.85;
+        const bAbove = b.y < a.y - a.r * 0.35 && Math.abs(dx) < a.r * 0.85;
+        if (
+          (a.grabbed && aAbove && a.r <= b.r * 0.98) ||
+          (b.grabbed && bAbove && b.r <= a.r * 0.98)
+        ) {
+          continue;
+        }
+
+        const avx = a === activeGrabbed ? grabVX : a.vx;
+        const avy = a === activeGrabbed ? grabVY : a.vy;
+        const bvx = b === activeGrabbed ? grabVX : b.vx;
+        const bvy = b === activeGrabbed ? grabVY : b.vy;
+        const relSpeed = Math.hypot(avx - bvx, avy - bvy);
+
+        // If one ball is bigger and hits the smaller one, destroy the smaller ball!
+        const aHitsB = a.grabbed || Math.hypot(avx, avy) >= Math.hypot(bvx, bvy);
+        if (a.r > b.r * 1.15 && (aHitsB || relSpeed > 45)) {
+          destroyBall(b, avx, avy);
+          j--;
+          continue;
+        }
+        if (b.r > a.r * 1.15 && (!aHitsB || relSpeed > 45)) {
+          destroyBall(a, bvx, bvy);
+          i--;
+          break;
+        }
+
+        // Otherwise push apart & transfer momentum so balls never pass through each other
+        const nx = dist > 0.001 ? dx / dist : 1;
+        const ny = dist > 0.001 ? dy / dist : 0;
+        const overlap = minDist - dist;
+
+        if (a.grabbed && !b.grabbed) {
+          b.x += nx * overlap;
+          b.y += ny * overlap;
+          if (b.stackBelow) detachBall(b);
+          b.vx = avx * 0.75 + nx * 55;
+          b.vy = Math.min(0, avy * 0.4 + ny * 35);
+          emitSparks((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, b.vx * 0.3, -25, 3);
+        } else if (b.grabbed && !a.grabbed) {
+          a.x -= nx * overlap;
+          a.y -= ny * overlap;
+          if (a.stackBelow) detachBall(a);
+          a.vx = bvx * 0.75 - nx * 55;
+          a.vy = Math.min(0, bvy * 0.4 - ny * 35);
+          emitSparks((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, a.vx * 0.3, -25, 3);
+        } else {
+          const mA = a.r * a.r;
+          const mB = b.r * b.r;
+          const totalM = mA + mB;
+          a.x -= nx * overlap * (mB / totalM);
+          a.y -= ny * overlap * (mB / totalM);
+          b.x += nx * overlap * (mA / totalM);
+          b.y += ny * overlap * (mA / totalM);
+
+          const rvx = bvx - avx;
+          const rvy = bvy - avy;
+          const velAlongNormal = rvx * nx + rvy * ny;
+          if (velAlongNormal < 0) {
+            const impulse = -(1 + 0.35) * velAlongNormal;
+            const ix = impulse * nx;
+            const iy = impulse * ny;
+            a.vx -= ix * (mB / totalM);
+            a.vy -= iy * (mB / totalM);
+            b.vx += ix * (mA / totalM);
+            b.vy += iy * (mA / totalM);
+            if (Math.abs(velAlongNormal) > 35) {
+              emitSparks((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0, -25, 4);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -712,6 +836,9 @@
         b.vx *= 1 - Math.min(0.4, dt * 0.4);
       }
     }
+
+    // 5. Ball-to-ball push & bigger-destroys-smaller collisions
+    resolveBallCollisions(grabbedBall, pointerVX, pointerVY);
   }
 
   function drawAurora(timeSec) {

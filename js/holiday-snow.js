@@ -1,0 +1,1062 @@
+(function () {
+  "use strict";
+
+  const bgCanvas = document.querySelector("canvas.cursor-grab");
+  const dockCanvas = document.querySelector('canvas[dir="ltr"]');
+  const dockEl = document.getElementById("dock");
+  const toggleBtn = document.querySelector(
+    'button[aria-label*="snow" i]:not(#btn-snowplow)'
+  );
+  const auroraBtn = document.getElementById("btn-aurora");
+  const snowplowBtn = document.getElementById("btn-snowplow");
+
+  if (!bgCanvas || !dockCanvas) return;
+
+  const bgCtx = bgCanvas.getContext("2d");
+  const dockCtx = dockCanvas.getContext("2d");
+  if (!bgCtx || !dockCtx) return;
+
+  bgCanvas.style.zIndex = "4";
+
+  // Winter mode starts OFF on page load; turns on when the winter button is clicked
+  let snowEnabled = false;
+  let auroraEnabled = false;
+  let auroraAlpha = 0;
+  let lastTime = performance.now();
+  let targetWind = 0;
+  let wind = 0;
+
+  window.addEventListener(
+    "mousemove",
+    (e) => {
+      const nx = e.clientX / Math.max(1, window.innerWidth);
+      targetWind = (nx - 0.5) * 16;
+    },
+    { passive: true }
+  );
+
+  // Falling snowflakes
+  const flakes = [];
+  function initFlakes(w, h) {
+    flakes.length = 0;
+    const count = Math.min(180, Math.max(85, Math.floor((w * h) / 10000)));
+    for (let i = 0; i < count; i++) {
+      flakes.push({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        r: 0.9 + Math.random() * 1.9,
+        vy: 22 + Math.random() * 34,
+        vx: -5 + Math.random() * 10,
+        phase: Math.random() * Math.PI * 2,
+        freq: 0.6 + Math.random() * 1.1,
+        amp: 5 + Math.random() * 12,
+        alpha: 0.3 + Math.random() * 0.6
+      });
+    }
+  }
+
+  let bgW = 0,
+    bgH = 0,
+    dpr = 1;
+  function resizeBg() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = bgCanvas.parentElement
+      ? bgCanvas.parentElement.getBoundingClientRect()
+      : { width: window.innerWidth, height: window.innerHeight };
+    bgW = Math.max(300, rect.width || window.innerWidth);
+    bgH = Math.max(300, rect.height || window.innerHeight);
+    bgCanvas.width = Math.round(bgW * dpr);
+    bgCanvas.height = Math.round(bgH * dpr);
+    bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (flakes.length === 0) initFlakes(bgW, bgH);
+  }
+
+  // Snowbank heightmap on dockCanvas (starts at 0, builds up slowly when winter mode is ON)
+  const STEP = 4;
+  const MIN_ROLL_SNOW = 1.2;
+  let dockW = 656,
+    dockH = 148;
+  let dockLeft = 0,
+    dockTop = 0;
+  let cols = 0;
+  let heights = new Float32Array(0);
+
+  // Snow sparks & plow spray particles
+  const sparks = [];
+  function emitSparks(x, y, vxBase, vyBase, count, sizeScale) {
+    const sScale = sizeScale || 1;
+    for (let i = 0; i < count; i++) {
+      if (sparks.length > 340) sparks.shift();
+      sparks.push({
+        x: x + (Math.random() - 0.5) * 10,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: vxBase + (Math.random() - 0.5) * 130,
+        vy: vyBase - 25 - Math.random() * 105,
+        r: (1.0 + Math.random() * 2.0) * sScale,
+        life: 0.4 + Math.random() * 0.45,
+        maxLife: 0.85
+      });
+    }
+  }
+
+  const snowClods = [];
+  function depositSnowAt(globalX, radiusPx, depthToAdd) {
+    if (globalX < dockLeft || globalX > dockLeft + dockW || cols === 0) return;
+    const localX = globalX - dockLeft;
+    const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
+    const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
+    const maxH = dockH - 12;
+
+    for (let i = iMin; i <= iMax; i++) {
+      const dist = Math.abs(i * STEP - localX);
+      if (dist >= radiusPx) continue;
+      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+      heights[i] = Math.min(maxH, heights[i] + depthToAdd * weight);
+    }
+  }
+
+  // Snowplow vehicle state
+  const plow = {
+    active: false,
+    x: 0,
+    speed: 250
+  };
+
+  function startSnowplow() {
+    if (plow.active) return;
+    plow.active = true;
+    plow.x = dockLeft - 110;
+  }
+
+  // Grainy texture pattern
+  let grainPattern = null;
+  function buildGrainPattern() {
+    const gCan = document.createElement("canvas");
+    gCan.width = 96;
+    gCan.height = 96;
+    const gCtx = gCan.getContext("2d");
+    for (let i = 0; i < 400; i++) {
+      const x = Math.random() * 96;
+      const y = Math.random() * 96;
+      const r = 0.45 + Math.random() * 0.85;
+      const dark = Math.random() > 0.45;
+      gCtx.fillStyle = dark
+        ? `rgba(150, 155, 165, ${(0.05 + Math.random() * 0.08).toFixed(3)})`
+        : `rgba(255, 255, 255, ${(0.12 + Math.random() * 0.14).toFixed(3)})`;
+      gCtx.beginPath();
+      gCtx.arc(x, y, r, 0, Math.PI * 2);
+      gCtx.fill();
+    }
+    grainPattern = dockCtx.createPattern(gCan, "repeat");
+  }
+
+  function initHeightmap(w) {
+    const newCols = Math.ceil(w / STEP) + 1;
+    const next = new Float32Array(newCols);
+
+    // Preserve existing snow proportionally on resize; starts at 0 on initial load
+    if (heights.length > 0 && cols > 1) {
+      for (let i = 0; i < newCols; i++) {
+        const oldIdx = Math.min(
+          heights.length - 1,
+          Math.round((i / Math.max(1, newCols - 1)) * (heights.length - 1))
+        );
+        next[i] = heights[oldIdx];
+      }
+    }
+
+    cols = newCols;
+    heights = next;
+  }
+
+  function positionDockCanvas() {
+    if (!dockEl) return;
+    const composer =
+      dockEl.querySelector('[data-cds="ChatComposerDock"]') || dockEl;
+    const compRect = composer.getBoundingClientRect();
+    const bgRect = bgCanvas.getBoundingClientRect();
+    const offsetParent = dockCanvas.offsetParent || document.body;
+    const parentRect = offsetParent.getBoundingClientRect();
+
+    dockW = Math.max(280, Math.round(compRect.width || 656));
+    dockH = 148;
+
+    dockLeft = compRect.left - bgRect.left;
+    dockTop = compRect.top - bgRect.top - dockH + 6;
+
+    const relLeft = compRect.left - parentRect.left;
+    const relTop = compRect.top - parentRect.top - dockH + 6;
+
+    dockCanvas.style.width = dockW + "px";
+    dockCanvas.style.height = dockH + "px";
+    dockCanvas.style.translate =
+      relLeft.toFixed(1) + "px " + relTop.toFixed(1) + "px";
+    dockCanvas.style.zIndex = "3";
+
+    const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+    dockCanvas.width = Math.round(dockW * curDpr);
+    dockCanvas.height = Math.round(dockH * curDpr);
+    dockCtx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
+
+    initHeightmap(dockW);
+  }
+
+  function getSnowSurfaceY(globalX) {
+    if (globalX < dockLeft - 8 || globalX > dockLeft + dockW + 8) {
+      return bgH - 4;
+    }
+    const localX = Math.max(0, Math.min(dockW, globalX - dockLeft));
+    if (cols === 0) return dockTop + dockH - 2;
+    const fIdx = Math.max(0, Math.min(cols - 1, localX / STEP));
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(cols - 1, i0 + 1);
+    const frac = fIdx - i0;
+    const h = heights[i0] * (1 - frac) + heights[i1] * frac;
+    return dockTop + dockH - 2 - h;
+  }
+
+  function consumeSnowAt(globalX, radiusPx, depthToTake) {
+    if (globalX < dockLeft || globalX > dockLeft + dockW || cols === 0) return 0;
+    const localX = globalX - dockLeft;
+    const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
+    const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
+
+    let totalTaken = 0;
+    for (let i = iMin; i <= iMax; i++) {
+      const dist = Math.abs(i * STEP - localX);
+      if (dist >= radiusPx) continue;
+      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+      const avail = Math.max(0, heights[i] - MIN_ROLL_SNOW);
+      const take = Math.min(avail, depthToTake * weight);
+      if (take > 0) {
+        heights[i] -= take;
+        totalTaken += take;
+      }
+    }
+    return totalTaken;
+  }
+
+  function rollAndGrowBall(ball, distMoved, moveDir) {
+    if (distMoved < 0.4 || ball.r >= 34) return;
+    if (ball.x < dockLeft || ball.x > dockLeft + dockW) return;
+
+    const contactW = Math.max(10, ball.r * 0.85);
+    const depth = distMoved * 0.16;
+    const taken = consumeSnowAt(ball.x, contactW, depth);
+
+    if (taken > 0.01) {
+      const areaGain = taken * STEP * 0.85;
+      const newArea = Math.PI * ball.r * ball.r + areaGain;
+      ball.r = Math.min(34, Math.sqrt(newArea / Math.PI));
+
+      if (Math.random() < 0.65) {
+        emitSparks(
+          ball.x - moveDir * ball.r * 0.3,
+          getSnowSurfaceY(ball.x),
+          -moveDir * (25 + Math.random() * 45),
+          -10,
+          Math.min(3, Math.max(1, Math.floor(distMoved / 6)))
+        );
+      }
+    }
+  }
+
+  // Interactive Snowballs (unlimited) & Snowman Stacking
+  let nextBallId = 1;
+  const balls = [];
+
+  function createBall(x, y, r) {
+    const b = {
+      id: nextBallId++,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      r: r || 13,
+      grabbed: false,
+      stackBelow: null,
+      stackAbove: null,
+      lookDir: Math.random() > 0.5 ? 0.35 : -0.35
+    };
+    balls.push(b);
+    return b;
+  }
+
+  function getChainInfo(ball) {
+    let bottom = ball;
+    let guard = 0;
+    while (bottom.stackBelow && guard++ < 10) {
+      bottom = bottom.stackBelow;
+    }
+    const chain = [];
+    let cur = bottom;
+    guard = 0;
+    while (cur && guard++ < 10) {
+      chain.push(cur);
+      cur = cur.stackAbove;
+    }
+    return {
+      chain,
+      index: chain.indexOf(ball),
+      length: chain.length
+    };
+  }
+
+  function detachBall(ball) {
+    if (ball.stackBelow) {
+      ball.stackBelow.stackAbove = null;
+      ball.stackBelow = null;
+    }
+    if (ball.stackAbove) {
+      ball.stackAbove.stackBelow = null;
+      ball.stackAbove = null;
+    }
+  }
+
+  function collapseChain(chain) {
+    const centerX = chain[0].x;
+    for (const b of chain) {
+      const ballArea = Math.PI * b.r * b.r;
+      const clodCount = Math.max(14, Math.min(38, Math.round(b.r * 1.3)));
+      const snowPerClod = (ballArea * 0.12) / clodCount;
+
+      for (let k = 0; k < clodCount; k++) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = Math.random() * b.r * 0.85;
+        snowClods.push({
+          x: b.x + Math.cos(angle) * dist,
+          y: b.y + Math.sin(angle) * dist,
+          vx: (b.x - centerX) * 1.2 + (Math.random() - 0.5) * 95,
+          vy: -20 - Math.random() * 75,
+          r: 2.2 + Math.random() * 3.4,
+          snowAmount: snowPerClod,
+          shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+        });
+      }
+
+      emitSparks(b.x, b.y, 0, -40, 8);
+
+      const idx = balls.indexOf(b);
+      if (idx !== -1) balls.splice(idx, 1);
+    }
+  }
+
+  function checkWeightStability() {
+    const checked = new Set();
+    for (const b of [...balls]) {
+      if (checked.has(b) || !b.stackBelow) continue;
+      const { chain } = getChainInfo(b);
+      for (const m of chain) checked.add(m);
+      if (chain.length < 2) continue;
+
+      let unstable = chain.length >= 4;
+      for (let i = 0; i < chain.length - 1 && !unstable; i++) {
+        const support = chain[i];
+        const supportMass = support.r * support.r;
+        const above = chain[i + 1];
+        if (above.r > support.r * 0.98) {
+          unstable = true;
+          break;
+        }
+        let totalAboveMass = 0;
+        for (let j = i + 1; j < chain.length; j++) {
+          totalAboveMass += chain[j].r * chain[j].r;
+        }
+        if (totalAboveMass > supportMass * 1.38) {
+          unstable = true;
+          break;
+        }
+      }
+
+      if (unstable) {
+        collapseChain(chain);
+      }
+    }
+  }
+
+  function tryStackBall(ball) {
+    if (ball.stackBelow) return false;
+    for (const other of balls) {
+      if (other === ball || other.grabbed || other.stackAbove) continue;
+      const { chain } = getChainInfo(other);
+      if (chain.includes(ball)) continue;
+
+      const dx = ball.x - other.x;
+      const dy = ball.y - other.y;
+      const dist = Math.hypot(dx, dy);
+      const targetDist = other.r * 0.72 + ball.r * 0.72;
+
+      if (
+        Math.abs(dx) < other.r * 0.98 &&
+        dy < other.r * 0.25 &&
+        dist < other.r + ball.r + 12
+      ) {
+        ball.stackBelow = other;
+        other.stackAbove = ball;
+        ball.x = other.x;
+        ball.y = other.y - targetDist;
+        ball.vx = 0;
+        ball.vy = 0;
+        checkWeightStability();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Pointer interaction (only active when winter mode is ON)
+  let grabbedBall = null;
+  let scrapingFloor = false;
+  let lastPointerX = 0;
+  let lastPointerY = 0;
+  let pointerVX = 0;
+  let pointerVY = 0;
+
+  function isInteractiveUI(target) {
+    if (!target || !target.closest) return false;
+    if (
+      target.closest(
+        'button, a, input, textarea, select, [role="button"], [contenteditable="true"]'
+      )
+    ) {
+      return true;
+    }
+    if (target.closest('[data-cds="ChatComposerDock"]')) return true;
+    return false;
+  }
+
+  function toCanvasCoords(e) {
+    const rect = bgCanvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * bgW,
+      y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * bgH
+    };
+  }
+
+  function findBallAt(x, y) {
+    for (let i = balls.length - 1; i >= 0; i--) {
+      const b = balls[i];
+      if (Math.hypot(x - b.x, y - b.y) <= Math.max(20, b.r + 8)) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  window.addEventListener("pointerdown", (e) => {
+    if (!snowEnabled || e.button !== 0) return;
+    if (isInteractiveUI(e.target)) return;
+
+    const pos = toCanvasCoords(e);
+    if (
+      pos.y > dockTop + dockH + 4 &&
+      pos.x >= dockLeft &&
+      pos.x <= dockLeft + dockW
+    ) {
+      return;
+    }
+
+    lastPointerX = pos.x;
+    lastPointerY = pos.y;
+    pointerVX = 0;
+    pointerVY = 0;
+
+    const hit = findBallAt(pos.x, pos.y);
+    if (hit) {
+      detachBall(hit);
+      hit.grabbed = true;
+      hit.vx = 0;
+      hit.vy = 0;
+      grabbedBall = hit;
+      scrapingFloor = false;
+    } else if (
+      pos.x >= dockLeft &&
+      pos.x <= dockLeft + dockW &&
+      pos.y >= getSnowSurfaceY(pos.x) - 6 &&
+      pos.y <= dockTop + dockH + 4
+    ) {
+      scrapingFloor = true;
+      emitSparks(pos.x, getSnowSurfaceY(pos.x), 0, -25, 4);
+    } else {
+      const b = createBall(pos.x, pos.y, 12 + Math.random() * 2.5);
+      b.grabbed = true;
+      grabbedBall = b;
+      scrapingFloor = false;
+    }
+    document.body.style.cursor = "grabbing";
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!snowEnabled) return;
+    const pos = toCanvasCoords(e);
+    const dx = pos.x - lastPointerX;
+    const dy = pos.y - lastPointerY;
+
+    if (scrapingFloor) {
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1 && pos.x >= dockLeft && pos.x <= dockLeft + dockW) {
+        consumeSnowAt(pos.x, 14, dist * 0.22);
+        emitSparks(
+          pos.x,
+          getSnowSurfaceY(pos.x),
+          -dx * 3,
+          -15,
+          Math.min(4, Math.max(1, Math.floor(dist / 5)))
+        );
+      }
+      lastPointerX = pos.x;
+      lastPointerY = pos.y;
+      return;
+    }
+
+    if (!grabbedBall) return;
+    pointerVX = dx * 28;
+    pointerVY = dy * 28;
+
+    const prevX = grabbedBall.x;
+    grabbedBall.x = pos.x;
+    grabbedBall.y = pos.y;
+
+    const surfY = getSnowSurfaceY(grabbedBall.x);
+    if (
+      grabbedBall.x >= dockLeft &&
+      grabbedBall.x <= dockLeft + dockW &&
+      Math.abs(grabbedBall.y + grabbedBall.r - surfY) < 24
+    ) {
+      grabbedBall.y = Math.min(grabbedBall.y, surfY - grabbedBall.r * 0.85);
+      const dist = Math.abs(grabbedBall.x - prevX);
+      const dir = Math.sign(grabbedBall.x - prevX) || 1;
+      rollAndGrowBall(grabbedBall, dist, dir);
+    }
+
+    lastPointerX = pos.x;
+    lastPointerY = pos.y;
+  });
+
+  function releaseGrabbed() {
+    scrapingFloor = false;
+    if (!grabbedBall) {
+      document.body.style.cursor = "";
+      return;
+    }
+    const b = grabbedBall;
+    b.grabbed = false;
+    b.vx = Math.max(-360, Math.min(360, pointerVX));
+    b.vy = Math.max(-360, Math.min(360, pointerVY));
+    tryStackBall(b);
+    grabbedBall = null;
+    document.body.style.cursor = "";
+  }
+
+  window.addEventListener("pointerup", releaseGrabbed);
+  window.addEventListener("pointercancel", releaseGrabbed);
+
+  function updatePlow(dt) {
+    if (!plow.active) return;
+    plow.x += plow.speed * dt;
+    const bladeX = plow.x + 44;
+    const groundY = dockTop + dockH - 2;
+
+    // Continuously clear every snow column up to bladeX (leaving 0 snow behind)
+    if (bladeX >= dockLeft) {
+      const targetIdx = Math.min(
+        cols - 1,
+        Math.max(0, Math.floor((bladeX - dockLeft) / STEP))
+      );
+      let hadSnowAtBlade = false;
+      for (let i = 0; i <= targetIdx; i++) {
+        if (heights[i] > 0.25) hadSnowAtBlade = true;
+        heights[i] = 0;
+      }
+      if (hadSnowAtBlade && bladeX <= dockLeft + dockW + 10) {
+        emitSparks(bladeX + 2, groundY - 6, 155, -75, 6, 1.25);
+      }
+    }
+
+    // Clear all snowballs & snowmen swept by the blade (including any off-dock balls once plow passes)
+    for (let i = balls.length - 1; i >= 0; i--) {
+      const b = balls[i];
+      if (b.x <= bladeX + b.r * 0.8) {
+        emitSparks(b.x, b.y, 165, -80, 12, 1.3);
+        detachBall(b);
+        balls.splice(i, 1);
+      }
+    }
+
+    if (plow.x > dockLeft + dockW + 130) {
+      plow.active = false;
+      for (let i = 0; i < cols; i++) heights[i] = 0;
+      balls.length = 0;
+      snowClods.length = 0;
+    }
+  }
+
+  function updatePhysics(dt) {
+    updatePlow(dt);
+
+    // 1. Snowbank slope relaxation
+    for (let p = 0; p < 2; p++) {
+      for (let i = 0; i < cols - 1; i++) {
+        const diff = heights[i] - heights[i + 1];
+        if (Math.abs(diff) > 2.4) {
+          const transfer = (Math.abs(diff) - 2.4) * 0.22;
+          if (diff > 0) {
+            heights[i] -= transfer;
+            heights[i + 1] += transfer;
+          } else {
+            heights[i] += transfer;
+            heights[i + 1] -= transfer;
+          }
+        }
+      }
+    }
+
+    // 2. Collapse snow clods falling onto the floor
+    const gravity = 640;
+    for (let i = snowClods.length - 1; i >= 0; i--) {
+      const c = snowClods[i];
+      c.vy += gravity * dt;
+      c.vx *= 1 - Math.min(0.4, dt * 1.1);
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+
+      if (c.x < -20 || c.x > bgW + 20 || c.y > bgH + 20) {
+        snowClods.splice(i, 1);
+        continue;
+      }
+
+      const surfY = getSnowSurfaceY(c.x);
+      if (c.y >= surfY) {
+        depositSnowAt(c.x, 18, c.snowAmount * 0.9);
+        snowClods.splice(i, 1);
+      }
+    }
+
+    // 3. Sparks physics (runs even if snowEnabled is off so plow spray finishes smoothly)
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        sparks.splice(i, 1);
+        continue;
+      }
+      s.vy += 420 * dt;
+      s.vx *= 1 - Math.min(0.4, dt * 1.5);
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+    }
+
+    // 4. Snowball physics
+    for (let i = balls.length - 1; i >= 0; i--) {
+      const b = balls[i];
+      if (!b || b.grabbed) continue;
+
+      if (b.stackBelow) {
+        const base = b.stackBelow;
+        const targetDist = base.r * 0.72 + b.r * 0.72;
+        b.x += (base.x - b.x) * Math.min(1, dt * 18);
+        b.y = base.y - targetDist;
+        b.vx = 0;
+        b.vy = 0;
+        continue;
+      }
+
+      b.vy += gravity * dt;
+      const oldX = b.x;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      if (b.x < b.r + 4) {
+        b.x = b.r + 4;
+        b.vx = Math.abs(b.vx) * 0.4;
+      } else if (b.x > bgW - b.r - 4) {
+        b.x = bgW - b.r - 4;
+        b.vx = -Math.abs(b.vx) * 0.4;
+      }
+
+      if (b.vy > 0 && tryStackBall(b)) continue;
+
+      const surfY = getSnowSurfaceY(b.x);
+      const maxY = surfY - b.r * 0.85;
+      if (b.y >= maxY) {
+        b.y = maxY;
+        if (b.vy > 85) {
+          emitSparks(b.x, surfY, b.vx * 0.3, -15, 4);
+          b.vy = -b.vy * 0.16;
+        } else {
+          b.vy = 0;
+        }
+
+        b.vx *= Math.pow(0.15, dt);
+        if (Math.abs(b.vx) < 3) b.vx = 0;
+
+        const rolled = Math.abs(b.x - oldX);
+        const dir = Math.sign(b.x - oldX) || 1;
+        rollAndGrowBall(b, rolled, dir);
+      } else {
+        b.vx *= 1 - Math.min(0.4, dt * 0.4);
+      }
+    }
+  }
+
+  function drawAurora(timeSec) {
+    if (auroraAlpha <= 0.01) return;
+    bgCtx.save();
+    bgCtx.globalCompositeOperation = "screen";
+    bgCtx.globalAlpha = auroraAlpha;
+
+    const ribbons = [
+      { yBase: bgH * 0.14, amp: 24, freq: 0.0045, speed: 0.45, h: 130, c1: "rgba(42, 245, 160, 0.36)", c2: "rgba(34, 211, 238, 0.16)" },
+      { yBase: bgH * 0.19, amp: 32, freq: 0.0036, speed: -0.35, h: 150, c1: "rgba(56, 189, 248, 0.28)", c2: "rgba(168, 85, 247, 0.18)" },
+      { yBase: bgH * 0.11, amp: 18, freq: 0.006, speed: 0.6, h: 105, c1: "rgba(192, 132, 252, 0.22)", c2: "rgba(42, 245, 160, 0.12)" }
+    ];
+
+    for (const r of ribbons) {
+      const grad = bgCtx.createLinearGradient(0, r.yBase - r.h * 0.4, 0, r.yBase + r.h);
+      grad.addColorStop(0, "rgba(0,0,0,0)");
+      grad.addColorStop(0.28, r.c1);
+      grad.addColorStop(0.65, r.c2);
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+
+      bgCtx.fillStyle = grad;
+      bgCtx.beginPath();
+      bgCtx.moveTo(0, r.yBase + r.h);
+      for (let x = 0; x <= bgW; x += 20) {
+        const y =
+          r.yBase +
+          Math.sin(x * r.freq + timeSec * r.speed) * r.amp +
+          Math.cos(x * r.freq * 1.8 - timeSec * r.speed * 0.7) * (r.amp * 0.45);
+        bgCtx.lineTo(x, y);
+      }
+      bgCtx.lineTo(bgW, r.yBase + r.h);
+      bgCtx.closePath();
+      bgCtx.fill();
+    }
+
+    bgCtx.restore();
+  }
+
+  function drawSnowplow(timeSec) {
+    if (!plow.active) return;
+    const x = plow.x;
+    const groundY = dockTop + dockH - 2;
+
+    bgCtx.save();
+    bgCtx.translate(x, groundY);
+
+    const beam = bgCtx.createLinearGradient(34, -18, 125, -4);
+    beam.addColorStop(0, "rgba(255, 224, 140, 0.32)");
+    beam.addColorStop(1, "rgba(255, 224, 140, 0)");
+    bgCtx.fillStyle = beam;
+    bgCtx.beginPath();
+    bgCtx.moveTo(32, -17);
+    bgCtx.lineTo(125, -32);
+    bgCtx.lineTo(125, 2);
+    bgCtx.closePath();
+    bgCtx.fill();
+
+    bgCtx.fillStyle = "#d96540";
+    bgCtx.beginPath();
+    bgCtx.roundRect(-34, -22, 34, 14, 3);
+    bgCtx.fill();
+
+    bgCtx.fillStyle = "#e2724d";
+    bgCtx.beginPath();
+    bgCtx.roundRect(-2, -32, 34, 24, [5, 8, 3, 3]);
+    bgCtx.fill();
+
+    bgCtx.fillStyle = "#26303d";
+    bgCtx.beginPath();
+    bgCtx.roundRect(6, -28, 20, 12, [3, 6, 2, 2]);
+    bgCtx.fill();
+
+    const blink = 0.5 + 0.5 * Math.sin(timeSec * 14);
+    bgCtx.fillStyle = `rgba(255, 195, 60, ${0.55 + blink * 0.45})`;
+    bgCtx.beginPath();
+    bgCtx.arc(10, -35, 3.5, 0, Math.PI * 2);
+    bgCtx.fill();
+
+    bgCtx.strokeStyle = "#8a929e";
+    bgCtx.lineWidth = 3;
+    bgCtx.beginPath();
+    bgCtx.moveTo(30, -10);
+    bgCtx.lineTo(39, -10);
+    bgCtx.stroke();
+
+    bgCtx.fillStyle = "#c9cfd8";
+    bgCtx.beginPath();
+    bgCtx.moveTo(36, -22);
+    bgCtx.quadraticCurveTo(46, -12, 46, 0);
+    bgCtx.lineTo(38, 0);
+    bgCtx.quadraticCurveTo(38, -10, 33, -20);
+    bgCtx.closePath();
+    bgCtx.fill();
+
+    for (const wx of [-20, 16]) {
+      bgCtx.fillStyle = "#1f2226";
+      bgCtx.beginPath();
+      bgCtx.arc(wx, -6, 6.5, 0, Math.PI * 2);
+      bgCtx.fill();
+      bgCtx.fillStyle = "#9aa1ac";
+      bgCtx.beginPath();
+      bgCtx.arc(wx, -6, 2.5, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+
+    bgCtx.restore();
+  }
+
+  function drawSnowbank() {
+    if (cols < 2) return;
+    let maxH = 0;
+    for (let i = 0; i < cols; i++) {
+      if (heights[i] > maxH) maxH = heights[i];
+    }
+    if (maxH < 0.35) return;
+
+    dockCtx.save();
+    dockCtx.beginPath();
+    const bottomY = dockH - 2;
+    dockCtx.moveTo(0, bottomY);
+    dockCtx.lineTo(0, bottomY - heights[0]);
+
+    for (let i = 0; i < cols - 1; i++) {
+      const x0 = i * STEP;
+      const y0 = bottomY - heights[i];
+      const x1 = (i + 1) * STEP;
+      const y1 = bottomY - heights[i + 1];
+      dockCtx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    }
+
+    const lastX = (cols - 1) * STEP;
+    const lastY = bottomY - heights[cols - 1];
+    dockCtx.lineTo(lastX, lastY);
+    dockCtx.lineTo(dockW, lastY);
+    dockCtx.lineTo(dockW, bottomY);
+    dockCtx.closePath();
+
+    const grad = dockCtx.createLinearGradient(0, bottomY - 60, 0, bottomY);
+    grad.addColorStop(0, "#f4f4f2");
+    grad.addColorStop(0.6, "#e6e7e9");
+    grad.addColorStop(1, "#d0d3d8");
+    dockCtx.fillStyle = grad;
+    dockCtx.fill();
+
+    if (grainPattern) {
+      dockCtx.fillStyle = grainPattern;
+      dockCtx.fill();
+    }
+
+    dockCtx.restore();
+  }
+
+  function drawBallAndFeatures(b, timeSec) {
+    const { index, length } = getChainInfo(b);
+    const isSnowman = length >= 2;
+    const isTop = index === length - 1;
+    const isMid = length >= 3 ? index === length - 2 : index === 0;
+    const scale = b.r / 12;
+
+    if (isSnowman && isMid) {
+      bgCtx.strokeStyle = "#4d382c";
+      bgCtx.lineWidth = Math.max(1.4, 1.8 * scale);
+      bgCtx.lineCap = "round";
+
+      bgCtx.beginPath();
+      bgCtx.moveTo(b.x - b.r * 0.85, b.y - b.r * 0.1);
+      bgCtx.lineTo(b.x - b.r * 1.55, b.y - b.r * 0.55);
+      bgCtx.moveTo(b.x - b.r * 1.32, b.y - b.r * 0.4);
+      bgCtx.lineTo(b.x - b.r * 1.46, b.y - b.r * 0.72);
+      bgCtx.stroke();
+
+      bgCtx.beginPath();
+      bgCtx.moveTo(b.x + b.r * 0.85, b.y - b.r * 0.1);
+      bgCtx.lineTo(b.x + b.r * 1.55, b.y - b.r * 0.55);
+      bgCtx.moveTo(b.x + b.r * 1.32, b.y - b.r * 0.4);
+      bgCtx.lineTo(b.x + b.r * 1.46, b.y - b.r * 0.72);
+      bgCtx.stroke();
+    }
+
+    const g = bgCtx.createRadialGradient(
+      b.x - b.r * 0.28,
+      b.y - b.r * 0.28,
+      b.r * 0.1,
+      b.x,
+      b.y,
+      b.r
+    );
+    g.addColorStop(0, "#ffffff");
+    g.addColorStop(0.75, "#eef0f2");
+    g.addColorStop(1, "#d5d8de");
+    bgCtx.fillStyle = g;
+    bgCtx.beginPath();
+    bgCtx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    bgCtx.fill();
+
+    if (length >= 3 && isTop) {
+      const neckY = b.y + b.r * 0.82;
+      const flutter = Math.sin(timeSec * 2.6 + b.id) * 2.0 * scale;
+      bgCtx.fillStyle = "#d96540";
+      bgCtx.beginPath();
+      bgCtx.roundRect(
+        b.x - b.r * 0.9,
+        neckY - 2.4 * scale,
+        b.r * 1.8,
+        4.8 * scale,
+        2.4 * scale
+      );
+      bgCtx.fill();
+
+      bgCtx.beginPath();
+      bgCtx.moveTo(b.x + b.r * 0.15, neckY + 1 * scale);
+      bgCtx.quadraticCurveTo(
+        b.x + b.r * 0.52 + flutter * 0.3,
+        neckY + 6.5 * scale,
+        b.x + b.r * 0.42 + flutter * 0.5,
+        neckY + 12 * scale
+      );
+      bgCtx.lineTo(b.x + b.r * 0.05 + flutter * 0.4, neckY + 11 * scale);
+      bgCtx.closePath();
+      bgCtx.fill();
+    }
+
+    if (isSnowman && isTop) {
+      bgCtx.fillStyle = "#202226";
+      const eyeY = b.y - b.r * 0.18;
+      const spread = b.r * 0.34;
+      const eyeR = Math.max(1.2, 1.5 * scale);
+      bgCtx.beginPath();
+      bgCtx.arc(b.x - spread + b.lookDir * scale, eyeY, eyeR, 0, Math.PI * 2);
+      bgCtx.arc(b.x + spread + b.lookDir * scale, eyeY, eyeR, 0, Math.PI * 2);
+      bgCtx.fill();
+
+      bgCtx.fillStyle = "#e8702a";
+      const dir = b.lookDir >= 0 ? 1 : -1;
+      bgCtx.beginPath();
+      bgCtx.moveTo(b.x + b.lookDir * scale, b.y + b.r * 0.02);
+      bgCtx.lineTo(
+        b.x + b.lookDir * scale + dir * 6.0 * scale,
+        b.y + b.r * 0.15
+      );
+      bgCtx.lineTo(b.x + b.lookDir * scale, b.y + b.r * 0.28);
+      bgCtx.closePath();
+      bgCtx.fill();
+    }
+  }
+
+  function render(now) {
+    const dt = Math.min(0.04, (now - lastTime) / 1000);
+    lastTime = now;
+    const timeSec = now / 1000;
+
+    wind += (targetWind - wind) * Math.min(1, dt * 3);
+    const targetAurora = auroraEnabled ? 1 : 0;
+    auroraAlpha += (targetAurora - auroraAlpha) * Math.min(1, dt * 3.5);
+
+    bgCtx.clearRect(0, 0, bgW, bgH);
+    dockCtx.clearRect(0, 0, dockW, dockH);
+
+    drawAurora(timeSec);
+
+    if (snowEnabled || plow.active || sparks.length > 0) {
+      updatePhysics(dt);
+    }
+
+    if (snowEnabled) {
+      for (const f of flakes) {
+        f.y += f.vy * dt;
+        f.x +=
+          (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
+
+        // Build snow up slowly on the floor when winter mode is on (paused while plow is clearing)
+        if (
+          !plow.active &&
+          f.x >= dockLeft &&
+          f.x <= dockLeft + dockW &&
+          f.y >= getSnowSurfaceY(f.x)
+        ) {
+          depositSnowAt(f.x, 12, 0.72);
+          f.y = -6;
+          f.x = Math.random() * bgW;
+        }
+
+        if (f.y > bgH + 6) {
+          f.y = -6;
+          f.x = Math.random() * bgW;
+        }
+        if (f.x > bgW + 8) f.x = -8;
+        if (f.x < -8) f.x = bgW + 8;
+
+        bgCtx.fillStyle = "rgba(245, 247, 250, " + f.alpha + ")";
+        bgCtx.beginPath();
+        bgCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        bgCtx.fill();
+      }
+    }
+
+    drawSnowbank();
+
+    if (snowEnabled || plow.active) {
+      const ordered = [...balls].sort((a, b) => b.y - a.y);
+      for (const b of ordered) {
+        drawBallAndFeatures(b, timeSec);
+      }
+    }
+
+    for (const c of snowClods) {
+      bgCtx.fillStyle = c.shade;
+      bgCtx.beginPath();
+      bgCtx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+
+    drawSnowplow(timeSec);
+
+    for (const s of sparks) {
+      const a = Math.max(0, Math.min(1, s.life / s.maxLife));
+      bgCtx.fillStyle = `rgba(255, 255, 255, ${a.toFixed(3)})`;
+      bgCtx.beginPath();
+      bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+
+    requestAnimationFrame(render);
+  }
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      snowEnabled = !snowEnabled;
+      toggleBtn.setAttribute(
+        "aria-label",
+        snowEnabled ? "Turn snow off" : "Turn snow on"
+      );
+      toggleBtn.setAttribute("aria-pressed", String(snowEnabled));
+    });
+  }
+
+  if (auroraBtn) {
+    auroraBtn.addEventListener("click", () => {
+      auroraEnabled = !auroraEnabled;
+      auroraBtn.setAttribute("aria-pressed", String(auroraEnabled));
+    });
+  }
+
+  if (snowplowBtn) {
+    snowplowBtn.addEventListener("click", startSnowplow);
+  }
+
+  buildGrainPattern();
+  resizeBg();
+  positionDockCanvas();
+
+  window.addEventListener("resize", () => {
+    resizeBg();
+    positionDockCanvas();
+  });
+
+  if (typeof ResizeObserver !== "undefined" && dockEl) {
+    new ResizeObserver(positionDockCanvas).observe(dockEl);
+  }
+
+  requestAnimationFrame(render);
+})();

@@ -229,10 +229,10 @@
     dockH = 148;
 
     dockLeft = compRect.left - bgRect.left;
-    dockTop = compRect.top - bgRect.top - dockH + 10;
+    dockTop = compRect.top - bgRect.top - dockH + 2;
 
     const relLeft = compRect.left - parentRect.left;
-    const relTop = compRect.top - parentRect.top - dockH + 10;
+    const relTop = compRect.top - parentRect.top - dockH + 2;
 
     dockCanvas.style.width = dockW + "px";
     dockCanvas.style.height = dockH + "px";

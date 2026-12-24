@@ -918,39 +918,44 @@
   let leftSpillAccum = 0;
   let rightSpillAccum = 0;
 
-  function updatePhysics(dt) {
-    updatePlow(dt);
-
-    // 1. Snowbank angle-of-repose relaxation (natural ~22deg snow slopes)
-    const maxSlope = 1.6;
-    for (let p = 0; p < 6; p++) {
-      for (let i = 0; i < cols - 1; i++) {
-        const diff = heights[i] - heights[i + 1];
+  function relaxHeightmap(arr, len) {
+    if (len < 3) return;
+    const maxSlope = 1.25;
+    // Angle-of-repose relaxation
+    for (let p = 0; p < 5; p++) {
+      for (let i = 0; i < len - 1; i++) {
+        const diff = arr[i] - arr[i + 1];
         if (Math.abs(diff) > maxSlope) {
           const transfer = (Math.abs(diff) - maxSlope) * 0.25;
           if (diff > 0) {
-            heights[i] -= transfer;
-            heights[i + 1] += transfer;
+            arr[i] -= transfer;
+            arr[i + 1] += transfer;
           } else {
-            heights[i] += transfer;
-            heights[i + 1] -= transfer;
-          }
-        }
-      }
-      for (let i = 0; i < bottomCols - 1; i++) {
-        const diff = bottomHeights[i] - bottomHeights[i + 1];
-        if (Math.abs(diff) > maxSlope) {
-          const transfer = (Math.abs(diff) - maxSlope) * 0.25;
-          if (diff > 0) {
-            bottomHeights[i] -= transfer;
-            bottomHeights[i + 1] += transfer;
-          } else {
-            bottomHeights[i] += transfer;
-            bottomHeights[i + 1] -= transfer;
+            arr[i] += transfer;
+            arr[i + 1] -= transfer;
           }
         }
       }
     }
+    // Curvature diffusion (Laplacian smoothing) rounds sharp triangular peaks & V-valleys into soft snowdrifts
+    for (let p = 0; p < 3; p++) {
+      let prev = arr[0];
+      for (let i = 1; i < len - 1; i++) {
+        const cur = arr[i];
+        const next = arr[i + 1];
+        const laplacian = prev - 2 * cur + next;
+        arr[i] = cur + laplacian * 0.22;
+        prev = cur;
+      }
+    }
+  }
+
+  function updatePhysics(dt) {
+    updatePlow(dt);
+
+    // 1. Natural snowbank physics (angle of repose + curvature rounding)
+    relaxHeightmap(heights, cols);
+    relaxHeightmap(bottomHeights, bottomCols);
 
     // 1b. Gentle edge spill: excess snow at the chat box lip cascades down onto the bottom floor
     const maxEdgeSnow = 4;

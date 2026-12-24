@@ -217,28 +217,129 @@
     wake();
   }
 
-  // Snowballs reached by the plow shatter; touching any part of a snowman breaks all of it
-  function plowHitBalls(minX, maxX, aheadX, groundY) {
+  // How many times the plow turns back before it pushes everything forward instead
+  const MAX_REVERSALS = 6;
+  const SPILL_DEPTH = 1.3; // snow thinner than this behind the plow just melts
+
+  // Turn a ball into lumps that keep its shape for a moment and hold exactly its snow
+  function crumbleBall(b, velocity) {
+    const count = Math.max(12, Math.min(34, Math.round(b.r * 1.3)));
+    const share = (Math.PI * b.r * b.r) / count;
+    for (let k = 0; k < count; k++) {
+      const angle = Math.random() * Math.PI * 2;
+      const d = Math.sqrt(Math.random()) * b.r * 0.9;
+      const v = velocity(k / count);
+      snowClods.push({
+        x: b.x + Math.cos(angle) * d,
+        y: b.y + Math.sin(angle) * d,
+        vx: v.x,
+        vy: v.y,
+        r: 2 + Math.random() * b.r * 0.16,
+        snowAmount: share,
+        ignoreDock: plow.active && plow.phase === "bottom",
+        debris: true,
+        shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+      });
+    }
+    removeBall(b);
+  }
+
+  // The blade knocks the bottom ball apart. The balls above lose their support and drop
+  // over the moving vehicle, landing behind it
+  function plowHitBalls(minX, maxX, groundY) {
     for (const b of [...balls]) {
-      if (balls.indexOf(b) === -1) continue;
+      if (balls.indexOf(b) === -1 || b.tumble) continue;
       if (b.x < minX - b.r * 0.7 || b.x > maxX + b.r * 0.7) continue;
       const onDock = isOverDockSurface(b.x, b.y);
       if (onDock !== (plow.phase === "dock")) continue;
       // Skip anything flying above the vehicle
       if (b.y + b.r < getSnowSurfaceY(b.x, groundY) - 34) continue;
 
-      for (const m of getChainInfo(b).chain) {
-        const area = Math.PI * m.r * m.r;
-        const spills = !plow.reversing && plow.reverseCount < 3;
-        emitSparks(m.x, m.y, plow.dir * 165, -80, 10, 1.3);
-        depositSnowArea(aheadX, 18, area * (spills ? 0.6 : 1), groundY);
-        if (spills) {
-          const count = Math.max(3, Math.min(9, Math.round(m.r * 0.4)));
-          spawnPlowSpillBehind(plow.x, groundY, plow.dir, (area * 0.4) / count, count);
-        }
-        removeBall(m);
+      const { chain } = getChainInfo(b);
+      const back = !plow.reversing && plow.reverseCount < MAX_REVERSALS;
+      const dir = plow.dir;
+      emitSparks(chain[0].x, chain[0].y, dir * 90, -50, 10, 1.2);
+      crumbleBall(chain[0], (t) =>
+        back && t > 0.55
+          ? { x: -dir * (30 + Math.random() * 90), y: -130 - Math.random() * 90 }
+          : { x: dir * (190 + Math.random() * 130), y: -10 - Math.random() * 70 }
+      );
+      for (let k = 1; k < chain.length; k++) {
+        const m = chain[k];
+        detachBall(m);
+        m.grabbed = false;
+        m.tumble = true;
+        m.vx = back
+          ? -dir * (20 + k * 28 + Math.random() * 20)
+          : dir * (330 + k * 30);
+        m.vy = -70 - k * 35;
       }
     }
+  }
+
+  // Balls knocked off a snowman fall freely and crumble where they land
+  function updateTumblingBall(b, dt) {
+    const oldX = b.x;
+    const oldY = b.y;
+    b.vy += 640 * dt;
+    b.x = Math.max(b.r, Math.min(bgW - b.r, b.x + b.vx * dt));
+    b.y += b.vy * dt;
+    b.rot = (b.rot || 0) + (b.vx * dt) / b.r;
+    b.tumbleT = (b.tumbleT || 0) + dt;
+    const onDock = resolveSupport(b, oldX, oldY);
+    // (a ball wedged between the chat box and the screen edge crumbles there)
+    if ((b.vy > 0 && b.y >= ballRestY(b.x, b.r, onDock)) || b.tumbleT > 2) {
+      emitSparks(b.x, b.y + b.r * 0.6, 0, -30, 8);
+      const vx = b.vx * 0.5;
+      crumbleBall(b, () => ({
+        x: vx + (Math.random() - 0.5) * 210,
+        y: -20 - Math.random() * 100
+      }));
+    }
+  }
+
+  // Fresh heaps from a fallen snowman slump sideways instead of standing up as spikes
+  function slumpHeaps(h, len, openEnds) {
+    const maxHeap = 30;
+    for (let pass = 0; pass < 14; pass++) {
+      for (let i = 0; i < len; i++) {
+        const over = h[i] - maxHeap;
+        if (over <= 0) continue;
+        const left = i > 0 || openEnds ? over * 0.35 : 0;
+        const right = i < len - 1 || openEnds ? over * 0.35 : 0;
+        h[i] -= left + right;
+        if (i > 0) h[i - 1] += left;
+        if (i < len - 1) h[i + 1] += right;
+      }
+    }
+  }
+
+  function plowDebrisInAir() {
+    return snowClods.some((c) => c.debris) || balls.some((b) => b.tumble);
+  }
+
+  // Keep the pile at the blade a natural mound: anything too high or steep slides forward.
+  // Returns the snow that was pushed past the end of the floor
+  function shapePlowPile(h, len, start, step) {
+    let carry = 0;
+    let limit = 26;
+    for (let i = start, n = 0; i >= 0 && i < len; i += step, n++) {
+      const have = h[i] + carry;
+      // Rises to a rounded crest, then holds level for as long as there is snow to spread
+      limit = Math.min(38, 26 + n * 2.4);
+      h[i] = Math.min(have, limit);
+      carry = have - h[i];
+      if (carry <= 0 && n > 7) break;
+    }
+    // Soften the front edge so the mound ends in a slope instead of a wall
+    for (let i = start, n = 0; i + step >= 0 && i + step < len && n < 160; i += step, n++) {
+      const over = h[i] - h[i + step] - 3;
+      if (over > 0) {
+        h[i] -= over / 2;
+        h[i + step] += over / 2;
+      }
+    }
+    return carry;
   }
 
   // Grainy texture pattern
@@ -677,45 +778,37 @@
     }
   }
 
+  // Would this stack of balls (bottom to top) stay up?
+  function stackHolds(chain) {
+    if (chain.length >= 4) return false;
+    for (let i = 0; i < chain.length - 1; i++) {
+      const support = chain[i];
+      if (chain[i + 1].r > support.r * 0.98) return false;
+      let massAbove = 0;
+      for (let j = i + 1; j < chain.length; j++) massAbove += chain[j].r * chain[j].r;
+      if (massAbove > support.r * support.r * 1.38) return false;
+    }
+    return true;
+  }
+
   function checkWeightStability() {
     const checked = new Set();
     for (const b of [...balls]) {
       if (checked.has(b) || !b.stackBelow) continue;
       const { chain } = getChainInfo(b);
       for (const m of chain) checked.add(m);
-      if (chain.length < 2) continue;
-
-      let unstable = chain.length >= 4;
-      for (let i = 0; i < chain.length - 1 && !unstable; i++) {
-        const support = chain[i];
-        const supportMass = support.r * support.r;
-        const above = chain[i + 1];
-        if (above.r > support.r * 0.98) {
-          unstable = true;
-          break;
-        }
-        let totalAboveMass = 0;
-        for (let j = i + 1; j < chain.length; j++) {
-          totalAboveMass += chain[j].r * chain[j].r;
-        }
-        if (totalAboveMass > supportMass * 1.38) {
-          unstable = true;
-          break;
-        }
-      }
-
-      if (unstable) {
-        collapseChain(chain);
-      }
+      if (!stackHolds(chain)) collapseChain(chain);
     }
   }
 
   function tryStackBall(ball) {
     if (ball.stackBelow) return false;
     for (const other of balls) {
-      if (other === ball || other.grabbed || other.stackAbove) continue;
+      if (other === ball || other.grabbed || other.stackAbove || other.tumble) continue;
       const { chain } = getChainInfo(other);
       if (chain.includes(ball)) continue;
+      // Only a ball the user drops can overload a snowman; any other settles only if it holds
+      if (!ball.byHand && !stackHolds([...chain, ball])) continue;
 
       const dx = ball.x - other.x;
       const dy = ball.y - other.y;
@@ -849,6 +942,8 @@
         }
       }
       hit.grabbed = true;
+      hit.tumble = false;
+      hit.tumbleT = 0;
       hit.vx = 0;
       hit.vy = 0;
       grabbedBall = hit;
@@ -984,6 +1079,7 @@
     const v = getPointerVelocity();
     grabbedBall = null;
     b.grabbed = false;
+    b.byHand = true;
     b.vx = v.vx;
     b.vy = v.vy;
     tryStackBall(b);
@@ -1005,19 +1101,15 @@
     { passive: false }
   );
 
-  function spawnPlowSpillBehind(x, y, dir, amount, count) {
-    for (let k = 0; k < count; k++) {
-      if (snowClods.length >= 240) break;
-      snowClods.push({
-        x: x + dir * 20,
-        y: y - 16 - Math.random() * 14,
-        vx: -dir * (85 + Math.random() * 95),
-        vy: -95 - Math.random() * 95,
-        r: 2.2 + Math.random() * 2.5,
-        snowAmount: amount,
-        ignoreDock: plow.phase === "bottom",
-        shade: Math.random() > 0.45 ? "#f5f4f0" : "#e5e6ea"
-      });
+  // The last thin traces behind the plow melt, so nothing is left lying on a cleared floor
+  function meltThinSnowBehindPlow(dt) {
+    const onDock = plow.phase === "dock";
+    const h = onDock ? heights : bottomHeights;
+    const len = onDock ? cols : bottomCols;
+    const rear = Math.floor((plow.x - (onDock ? dockLeft : 0)) / STEP) - plow.dir * 10;
+    const keep = Math.exp(-dt * 3);
+    for (let i = rear; i >= 0 && i < len; i -= plow.dir) {
+      if (h[i] <= SPILL_DEPTH) h[i] *= keep;
     }
   }
 
@@ -1035,6 +1127,10 @@
     if (plow.reverseCooldown > 0) {
       plow.reverseCooldown = Math.max(0, plow.reverseCooldown - dt);
     }
+
+    meltThinSnowBehindPlow(dt);
+    slumpHeaps(heights, cols, false);
+    slumpHeaps(bottomHeights, bottomCols, true); // snow may slide off the screen
 
     const moveDir = plow.reversing ? -plow.dir : plow.dir;
     const moveSpeed = plow.reversing ? plow.speed * 0.85 : plow.speed;
@@ -1065,11 +1161,11 @@
           for (let offset = 2; offset <= 7; offset++) {
             const aheadIdx = bladeIdx + offset;
             if (aheadIdx < cols) {
-              const share = pushTotal / 6;
-              heights[aheadIdx] = Math.min(72, heights[aheadIdx] + share);
-              remaining -= share;
+              heights[aheadIdx] += pushTotal / 6;
+              remaining -= pushTotal / 6;
             }
           }
+          remaining += shapePlowPile(heights, cols, bladeIdx + 1, 1);
           // If at the right edge of the dock, the pushed snow spills off onto the bottom floor
           if (remaining > 0.5 && snowClods.length < 220) {
             snowClods.push({
@@ -1084,18 +1180,14 @@
             });
           }
 
-          // ~18% scatters as sparks & small clods; heavy piles spill over the blade behind
+          // ~18% scatters as sparks & small clods
           emitSparks(bladeX + 2, groundY - 6, 155, -75, 5, 1.25);
-          if (scooped > 55 && plow.reverseCount < 3) {
-            spawnPlowSpillBehind(plow.x, groundY, 1, (scooped * 0.25 * STEP) / 3, 3);
-          }
         }
       }
 
       plowHitBalls(
         plow.x - 36,
         bladeX,
-        Math.max(dockLeft + 8, Math.min(dockLeft + dockW - 8, bladeX + 18)),
         groundY
       );
 
@@ -1103,7 +1195,8 @@
       if (
         !plow.reversing &&
         plow.reverseCooldown <= 0 &&
-        plow.reverseCount < 3 &&
+        plow.reverseCount < MAX_REVERSALS &&
+        !plowDebrisInAir() &&
         plow.x > dockLeft + 55
       ) {
         const curIdx = Math.min(
@@ -1112,7 +1205,7 @@
         );
         let spilledX = -1;
         for (let i = curIdx - 3; i >= 0; i--) {
-          if (heights[i] > 2.2) {
+          if (heights[i] > SPILL_DEPTH) {
             spilledX = dockLeft + i * STEP;
           }
         }
@@ -1126,7 +1219,9 @@
         plow.reverseCooldown = 0.45;
       }
 
-      if (!plow.reversing && plow.x > dockLeft + dockW + 40) {
+      // Wait just past the edge until everything knocked loose has landed
+      if (plowDebrisInAir()) plow.x = Math.min(plow.x, dockLeft + dockW + 45);
+      if (!plow.reversing && !plowDebrisInAir() && plow.x > dockLeft + dockW + 40) {
         // Push any remaining edge snow off the right side onto the bottom floor
         let edgeLeftover = 0;
         for (let i = Math.max(0, cols - 10); i < cols; i++) {
@@ -1179,26 +1274,23 @@
         for (let offset = 2; offset <= 7; offset++) {
           const aheadIdx = bladeIdx - offset;
           if (aheadIdx >= 0) {
-            bottomHeights[aheadIdx] = Math.min(
-              135,
-              bottomHeights[aheadIdx] + pushTotal / 6
-            );
+            bottomHeights[aheadIdx] += pushTotal / 6;
           }
         }
+        // Snow pushed past the left edge leaves the screen
+        shapePlowPile(bottomHeights, bottomCols, bladeIdx - 1, -1);
         emitSparks(bladeX - 2, groundY - 6, -155, -75, 5, 1.25);
-        if (scooped > 55 && plow.reverseCount < 3) {
-          spawnPlowSpillBehind(plow.x, groundY, -1, (scooped * 0.25 * STEP) / 3, 3);
-        }
       }
     }
 
-    plowHitBalls(bladeX, plow.x + 36, Math.max(8, bladeX - 18), groundY);
+    plowHitBalls(bladeX, plow.x + 36, groundY);
 
     // Check if snow spilled behind the truck on the bottom floor -> reverse to clean it up!
     if (
       !plow.reversing &&
       plow.reverseCooldown <= 0 &&
-      plow.reverseCount < 3 &&
+      plow.reverseCount < MAX_REVERSALS &&
+      !plowDebrisInAir() &&
       plow.x < bgW - 55
     ) {
       const curIdx = Math.max(
@@ -1207,7 +1299,7 @@
       );
       let spilledX = -1;
       for (let i = curIdx + 3; i < bottomCols; i++) {
-        if (bottomHeights[i] > 2.2) {
+        if (bottomHeights[i] > SPILL_DEPTH) {
           spilledX = i * STEP;
         }
       }
@@ -1221,7 +1313,8 @@
       plow.reverseCooldown = 0.45;
     }
 
-    if (!plow.reversing && plow.x < -120) {
+    if (plowDebrisInAir()) plow.x = Math.max(plow.x, -125);
+    if (!plow.reversing && !plowDebrisInAir() && plow.x < -120) {
       plow.active = false;
       plow.sweepLeft = 1.5;
       setButtonBusy(snowplowBtn, false);
@@ -1267,7 +1360,7 @@
 
         const dx = b.x - a.x;
         const dy = b.y - a.y;
-        if (a.ghostHeld || b.ghostHeld) continue;
+        if (a.ghostHeld || b.ghostHeld || a.tumble || b.tumble) continue;
         const dist = Math.hypot(dx, dy);
         const minDist = a.r + b.r;
         if (dist >= minDist) continue;
@@ -1291,7 +1384,11 @@
         const closingSpeed = (avx - bvx) * nx + (avy - bvy) * ny;
 
         // A real impact lets the bigger ball smash the smaller one; gentle contact only pushes
-        if (closingSpeed > 45) {
+        // (only balls held or thrown by the user smash anything)
+        const aFaster = Math.hypot(avx, avy) >= Math.hypot(bvx, bvy);
+        const mover = aFaster ? a : b;
+        const harmless = !mover.byHand && !mover.grabbed;
+        if (closingSpeed > 45 && !harmless) {
           if (a.r > b.r * 1.15) {
             destroyBall(b, avx, avy);
             j--;
@@ -1322,8 +1419,15 @@
           a.vy = Math.min(0, bvy * 0.4 - ny * 35);
           emitSparks((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, a.vx * 0.3, -25, 3);
         } else {
-          const mA = a.r * a.r;
-          const mB = b.r * b.r;
+          let mA = a.r * a.r;
+          let mB = b.r * b.r;
+          // A loose ball slides off a snowman without moving it
+          const aBuilt = a.stackBelow || a.stackAbove;
+          const bBuilt = b.stackBelow || b.stackAbove;
+          if (!a.byHand && !aBuilt && bBuilt) mA = 0;
+          else if (!b.byHand && !bBuilt && aBuilt) mB = 0;
+          if (mA === 0 && Math.abs(nx) < 0.5) a.vx += (nx > 0 ? -1 : 1) * 14;
+          if (mB === 0 && Math.abs(nx) < 0.5) b.vx += (nx < 0 ? -1 : 1) * 14;
           const totalM = mA + mB;
           a.x -= nx * overlap * (mB / totalM);
           a.y -= ny * overlap * (mB / totalM);
@@ -1481,7 +1585,7 @@
         ? getBottomSnowSurfaceY(c.x)
         : getSnowSurfaceY(c.x, prevY);
       if (c.y >= surfY) {
-        depositSnowArea(c.x, 18, c.snowAmount, c.ignoreDock ? bgH : prevY);
+        depositSnowArea(c.x, c.debris ? 30 : 18, c.snowAmount, c.ignoreDock ? bgH : prevY);
         if (c.ignoreDock && Math.random() < 0.35) {
           emitSparks(c.x, surfY, c.vx * 0.25, -18, 2, 0.9);
         }
@@ -1507,6 +1611,10 @@
     for (let i = balls.length - 1; i >= 0; i--) {
       const b = balls[i];
       if (!b || b.grabbed) continue;
+      if (b.tumble) {
+        updateTumblingBall(b, dt);
+        continue;
+      }
 
       if (b.stackAbove && balls.indexOf(b.stackAbove) === -1) {
         b.stackAbove = null;
@@ -1555,6 +1663,7 @@
 
         b.vx *= Math.pow(0.15, dt);
         if (Math.abs(b.vx) < 3) b.vx = 0;
+        if (b.vx === 0 && b.vy === 0) b.byHand = false;
 
         const rolled = Math.abs(b.x - oldX);
         const dir = Math.sign(b.x - oldX) || 1;
@@ -2981,6 +3090,7 @@
 
   function ghostDrop(g) {
     if (g.activeBall) {
+      g.activeBall.byHand = false;
       g.activeBall.grabbed = false;
       g.activeBall.ghostHeld = false;
       g.activeBall = null;
@@ -3176,6 +3286,7 @@
     return !(
       b.grabbed ||
       b.ghostHeld ||
+      b.tumble ||
       b.stackBelow ||
       b.stackAbove ||
       (b._claimedByGhost && b._claimedByGhost !== self) ||
@@ -3655,6 +3766,40 @@
           destY = parent.y - (parent.r * 0.72 + b.r * 0.72);
         }
 
+        // Check before placing: shave the ball until the whole snowman can carry it
+        if (parent && !waiting) {
+          const { chain } = getChainInfo(parent);
+          let guard = 0;
+          while (!stackHolds([...chain, b]) && b.r > 7 && guard++ < 60) trimBall(b, b.r * 0.96);
+          if (!stackHolds([...chain, b])) {
+            // No ball fits on this one: leave it standing and find something else to do
+            ghostLeave(g);
+            continue;
+          }
+          destY = parent.y - (parent.r * 0.72 + b.r * 0.72);
+        }
+
+        // A base needs a free spot; if a snowman or ball took it meanwhile, choose another
+        if (!parent && !waiting) {
+          g.spotT = (g.spotT || 0) - dt;
+          if (g.spotT <= 0) {
+            g.spotT = 0.5;
+            const taken = (x) =>
+              balls.some(
+                (o) =>
+                  o !== b &&
+                  !o.grabbed &&
+                  Math.abs(o.x - x) < o.r + b.r + 4 &&
+                  isOverDockSurface(o.x, o.y) === !g.onBottom
+              );
+            if (taken(g.targetX)) {
+              const spot = pickFreeTargetX(g.onBottom);
+              if (!taken(spot)) g.targetX = spot;
+              destX = g.targetX;
+            }
+          }
+        }
+
         g.waiting = !!waiting;
         if (waiting) {
           // Hover beside the snowman so the ghost with the part below can get in
@@ -3674,6 +3819,7 @@
           if (Math.abs(dx) > 3) g.dir = dx > 0 ? 1 : -1;
         } else {
           g.waiting = false;
+          b.byHand = false;
           b.x = destX;
           b.y = destY;
           b.grabbed = false;

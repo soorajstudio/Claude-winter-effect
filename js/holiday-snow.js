@@ -833,6 +833,7 @@
 
         const dx = b.x - a.x;
         const dy = b.y - a.y;
+        if (a.ghostHeld || b.ghostHeld) continue;
         const dist = Math.hypot(dx, dy);
         const minDist = a.r + b.r;
         if (dist >= minDist) continue;
@@ -1037,14 +1038,21 @@
       const b = balls[i];
       if (!b || b.grabbed) continue;
 
+      if (b.stackAbove && balls.indexOf(b.stackAbove) === -1) {
+        b.stackAbove = null;
+      }
       if (b.stackBelow) {
-        const base = b.stackBelow;
-        const targetDist = base.r * 0.72 + b.r * 0.72;
-        b.x += (base.x - b.x) * Math.min(1, dt * 18);
-        b.y = base.y - targetDist;
-        b.vx = 0;
-        b.vy = 0;
-        continue;
+        if (balls.indexOf(b.stackBelow) === -1) {
+          b.stackBelow = null;
+        } else {
+          const base = b.stackBelow;
+          const targetDist = base.r * 0.72 + b.r * 0.72;
+          b.x += (base.x - b.x) * Math.min(1, dt * 18);
+          b.y = base.y - targetDist;
+          b.vx = 0;
+          b.vy = 0;
+          continue;
+        }
       }
 
       b.vy += gravity * dt;
@@ -1586,23 +1594,24 @@
         : getSnowSurfaceY(g.targetX, dockTop + dockFlatBottom);
 
       if (g.phase === "fly_in") {
-        const dur = 0.55;
+        const dur = 0.45;
         const p = Math.min(1, g.t / dur);
         const destX = g.rollStartX;
         const destY = surfY - 22;
-        g.alpha = Math.min(0.92, p * 2.2);
+        g.alpha = Math.min(0.92, p * 2.4);
         g.dir = destX >= g.x ? 1 : -1;
-        g.x += (destX - g.x) * Math.min(1, dt * 6.5);
-        g.y += (destY - g.y) * Math.min(1, dt * 6.5);
+        g.x += (destX - g.x) * Math.min(1, dt * 7);
+        g.y += (destY - g.y) * Math.min(1, dt * 7);
         if (p >= 1) {
           g.phase = "roll_base";
           g.t = 0;
           g.baseBall = createBall(g.rollStartX, surfY - 8, 8);
           g.baseBall.grabbed = true;
+          g.baseBall.ghostHeld = true;
           emitSparks(g.rollStartX, surfY, 0, -25, 4);
         }
       } else if (g.phase === "roll_base") {
-        const dur = 0.65;
+        const dur = 0.55;
         const p = Math.min(1, g.t / dur);
         const curX = g.rollStartX + (g.targetX - g.rollStartX) * p;
         const curSurfY = g.onBottom
@@ -1617,52 +1626,135 @@
           g.baseBall.x = curX;
           g.baseBall.y = curSurfY - curR;
         }
-        if (Math.random() < 0.45) {
-          emitSparks(curX, curSurfY, -g.dir * 35, -15, 2);
-        }
+        if (Math.random() < 0.4) emitSparks(curX, curSurfY, -g.dir * 30, -15, 2);
         if (p >= 1) {
-          if (g.baseBall) g.baseBall.grabbed = false;
-          g.phase = g.tiers === 3 ? "stack_mid" : "stack_top";
+          if (g.baseBall) {
+            g.baseBall.grabbed = false;
+            g.baseBall.ghostHeld = false;
+          }
+          g.phase = g.tiers === 3 ? "roll_mid" : "roll_top";
+          g.t = 0;
+          const rNext = g.tiers === 3 ? g.rBase * 0.74 : g.rBase * 0.54;
+          const startX = g.rollStartX;
+          const sY = g.onBottom
+            ? getBottomSnowSurfaceY(startX)
+            : getSnowSurfaceY(startX, dockTop + dockFlatBottom);
+          const nextBall = createBall(startX, sY - 6, 6);
+          nextBall.grabbed = true;
+          nextBall.ghostHeld = true;
+          nextBall._targetR = rNext;
+          if (g.tiers === 3) g.midBall = nextBall;
+          else g.topBall = nextBall;
+        }
+      } else if (g.phase === "roll_mid") {
+        const dur = 0.45;
+        const p = Math.min(1, g.t / dur);
+        const m = g.midBall;
+        const rollEndX = g.targetX - 18;
+        const curX = g.rollStartX + (rollEndX - g.rollStartX) * p;
+        const curSurfY = g.onBottom
+          ? getBottomSnowSurfaceY(curX)
+          : getSnowSurfaceY(curX, dockTop + dockFlatBottom);
+        const curR = 6 + ((m ? m._targetR : g.rBase * 0.74) - 6) * p;
+        g.dir = 1;
+        g.x = curX - 12;
+        g.y = curSurfY - curR - 14;
+        if (m) {
+          m.r = curR;
+          m.x = curX;
+          m.y = curSurfY - curR;
+        }
+        if (Math.random() < 0.35) emitSparks(curX, curSurfY, -25, -12, 2);
+        if (p >= 1) {
+          g.phase = "carry_mid";
           g.t = 0;
         }
-      } else if (g.phase === "stack_mid") {
-        const dur = 0.42;
+      } else if (g.phase === "carry_mid") {
+        const dur = 0.35;
         const p = Math.min(1, g.t / dur);
-        const rMid = g.rBase * 0.74;
         const base = g.baseBall;
-        g.x = (base ? base.x : g.targetX) + Math.sin(p * Math.PI) * 16;
-        g.y = (base ? base.y - base.r - rMid : surfY - 40) - 18 * (1 - p);
-        if (p >= 1 && base) {
-          const mid = createBall(
-            base.x,
-            base.y - (base.r * 0.72 + rMid * 0.72),
-            rMid
-          );
-          mid.stackBelow = base;
-          base.stackAbove = mid;
-          g.midBall = mid;
-          emitSparks(mid.x, mid.y, 0, -35, 6);
-          g.phase = "stack_top";
-          g.t = 0;
-        }
-      } else if (g.phase === "stack_top") {
-        const dur = 0.42;
-        const p = Math.min(1, g.t / dur);
-        const rTop = g.rBase * 0.54;
-        const parent = g.midBall || g.baseBall;
-        g.x = (parent ? parent.x : g.targetX) - Math.sin(p * Math.PI) * 14;
-        g.y = (parent ? parent.y - parent.r - rTop : surfY - 56) - 18 * (1 - p);
-        if (p >= 1 && parent) {
-          const top = createBall(
-            parent.x,
-            parent.y - (parent.r * 0.72 + rTop * 0.72),
-            rTop
-          );
-          top.stackBelow = parent;
-          parent.stackAbove = top;
-          emitSparks(top.x, top.y, 0, -40, 8, 1.1);
+        const m = g.midBall;
+        if (!base || balls.indexOf(base) === -1) {
+          if (m) m.grabbed = false;
           g.phase = "leave";
           g.t = 0;
+        } else if (m) {
+          const destX = base.x;
+          const destY = base.y - (base.r * 0.72 + m.r * 0.72);
+          m.x += (destX - m.x) * Math.min(1, dt * 14);
+          m.y += (destY - m.y - Math.sin(p * Math.PI) * 16) * Math.min(1, dt * 14);
+          g.x = m.x - 10;
+          g.y = m.y - 16;
+          if (p >= 1) {
+            m.grabbed = false;
+            m.ghostHeld = false;
+            m.x = destX;
+            m.y = destY;
+            m.stackBelow = base;
+            base.stackAbove = m;
+            emitSparks(m.x, m.y, 0, -35, 6);
+            g.phase = "roll_top";
+            g.t = 0;
+            const sY = g.onBottom
+              ? getBottomSnowSurfaceY(g.rollStartX)
+              : getSnowSurfaceY(g.rollStartX, dockTop + dockFlatBottom);
+            const topBall = createBall(g.rollStartX, sY - 5, 5);
+            topBall.grabbed = true;
+            topBall.ghostHeld = true;
+            topBall._targetR = g.rBase * 0.54;
+            g.topBall = topBall;
+          }
+        }
+      } else if (g.phase === "roll_top") {
+        const dur = 0.45;
+        const p = Math.min(1, g.t / dur);
+        const top = g.topBall;
+        const rollEndX = g.targetX - 14;
+        const curX = g.rollStartX + (rollEndX - g.rollStartX) * p;
+        const curSurfY = g.onBottom
+          ? getBottomSnowSurfaceY(curX)
+          : getSnowSurfaceY(curX, dockTop + dockFlatBottom);
+        const curR = 5 + ((top ? top._targetR : g.rBase * 0.54) - 5) * p;
+        g.dir = 1;
+        g.x = curX - 12;
+        g.y = curSurfY - curR - 14;
+        if (top) {
+          top.r = curR;
+          top.x = curX;
+          top.y = curSurfY - curR;
+        }
+        if (Math.random() < 0.35) emitSparks(curX, curSurfY, -25, -12, 2);
+        if (p >= 1) {
+          g.phase = "carry_top";
+          g.t = 0;
+        }
+      } else if (g.phase === "carry_top") {
+        const dur = 0.35;
+        const p = Math.min(1, g.t / dur);
+        const parent = g.midBall && balls.indexOf(g.midBall) !== -1 ? g.midBall : g.baseBall;
+        const top = g.topBall;
+        if (!parent || balls.indexOf(parent) === -1) {
+          if (top) top.grabbed = false;
+          g.phase = "leave";
+          g.t = 0;
+        } else if (top) {
+          const destX = parent.x;
+          const destY = parent.y - (parent.r * 0.72 + top.r * 0.72);
+          top.x += (destX - top.x) * Math.min(1, dt * 14);
+          top.y += (destY - top.y - Math.sin(p * Math.PI) * 16) * Math.min(1, dt * 14);
+          g.x = top.x + 10;
+          g.y = top.y - 16;
+          if (p >= 1) {
+            top.grabbed = false;
+            top.ghostHeld = false;
+            top.x = destX;
+            top.y = destY;
+            top.stackBelow = parent;
+            parent.stackAbove = top;
+            emitSparks(top.x, top.y, 0, -40, 8, 1.1);
+            g.phase = "leave";
+            g.t = 0;
+          }
         }
       } else if (g.phase === "leave") {
         const dur = 0.7;

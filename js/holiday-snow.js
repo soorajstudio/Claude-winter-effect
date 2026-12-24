@@ -339,8 +339,6 @@
     const box = findChatBox();
     const boxRect = box.getBoundingClientRect();
     const bgRect = bgCanvas.getBoundingClientRect();
-    const offsetParent = dockCanvas.offsetParent || document.body;
-    const parentRect = offsetParent.getBoundingClientRect();
 
     const parsedR = parseFloat(getComputedStyle(box).borderTopLeftRadius);
     dockCornerR = Number.isFinite(parsedR) && parsedR > 2 ? Math.min(28, parsedR) : 18;
@@ -356,8 +354,11 @@
     boxBottom = boxTop + Math.max(dockCornerR * 2, boxRect.height);
     dockTop = boxTop - dockFlatBottom;
 
-    const relLeft = boxRect.left - parentRect.left;
-    const relTop = boxRect.top - parentRect.top - dockFlatBottom;
+    // Measure the canvas's own starting point: margins and scrollbar gutters differ by width
+    dockCanvas.style.translate = "0px 0px";
+    const originRect = dockCanvas.getBoundingClientRect();
+    const relLeft = boxRect.left - originRect.left;
+    const relTop = boxRect.top - originRect.top - dockFlatBottom;
 
     dockCanvas.style.width = dockW + "px";
     dockCanvas.style.height = dockH + "px";
@@ -395,8 +396,10 @@
         b.x = mapX(b.x, dock);
         b.y += dock ? boxTop - old.boxTop : bgH - old.bgH;
       }
+      for (const job of new Set(ghosts.map((g) => g.job))) {
+        job.targetX = mapX(job.targetX, !job.onBottom);
+      }
       for (const g of ghosts) {
-        g.targetX = mapX(g.targetX, !g.onBottom);
         g.rollGoalX = mapX(g.rollGoalX, !g.rollFloorBottom);
       }
       for (const t of trees) {
@@ -989,6 +992,10 @@
 
   window.addEventListener("pointerup", releaseGrabbed);
   window.addEventListener("pointercancel", releaseGrabbed);
+  // A long press on a held item must not open the browser menu and cancel the drag
+  window.addEventListener("contextmenu", (e) => {
+    if (grabbedBall || grabbedTree || scrapingFloor) e.preventDefault();
+  });
   // Keep touch drags from scrolling the page while something is held
   window.addEventListener(
     "touchmove",
@@ -1532,11 +1539,12 @@
         b.vx = -Math.abs(b.vx) * 0.4;
       }
 
-      if (b.vy > 0 && tryStackBall(b)) continue;
+      if (b.vy > 0 && !b.noStack && tryStackBall(b)) continue;
 
       const onDock = resolveSupport(b, oldX, oldY);
       const maxY = ballRestY(b.x, b.r, onDock);
       if (b.y >= maxY) {
+        b.noStack = false;
         b.y = maxY;
         if (b.vy > 85) {
           emitSparks(b.x, maxY + b.r, b.vx * 0.3, -15, 4);
@@ -2574,30 +2582,24 @@
     );
   }
 
-  function render(now) {
-    const dt = Math.max(0, Math.min(0.04, (now - lastTime) / 1000));
-    lastTime = now;
-    const timeSec = now / 1000;
-
+  // One step of the whole scene, without drawing anything
+  let simTime = 0;
+  function simulate(dt) {
+    simTime += dt;
     wind += ((reduceMotion ? 0 : targetWind) - wind) * Math.min(1, dt * 3);
     const targetAurora = auroraEnabled ? 1 : 0;
     auroraAlpha += (targetAurora - auroraAlpha) * Math.min(1, dt * 3.5);
-
     const targetSnow = snowEnabled ? 1 : 0;
     snowAlpha += (targetSnow - snowAlpha) * Math.min(1, dt * 3.5);
 
-    bgCtx.clearRect(0, 0, bgW, bgH);
-    dockCtx.clearRect(0, 0, dockW, dockH);
-
-    drawAurora(reduceMotion ? 0 : timeSec);
-
     updatePhysics(dt);
+    updateTrees(dt);
 
     if (snowAlpha > 0.01) {
       for (const f of flakes) {
         f.y += f.vy * dt;
         f.x +=
-          (f.vx + wind * (0.4 + f.depth * 0.8) + (reduceMotion ? 0 : Math.sin(timeSec * f.freq + f.phase) * f.amp)) * dt;
+          (f.vx + wind * (0.4 + f.depth * 0.8) + (reduceMotion ? 0 : Math.sin(simTime * f.freq + f.phase) * f.amp)) * dt;
 
         // Build snow up on dock floor and bottom of the screen only where flakes land
         const overBox = f.x >= dockLeft && f.x <= dockLeft + dockW;
@@ -2621,13 +2623,75 @@
         }
         if (f.x > bgW + 8) f.x = -8;
         if (f.x < -8) f.x = bgW + 8;
+      }
+    }
 
+    if (isBusy()) idleLeft = 4;
+    else idleLeft -= dt;
+  }
+
+  // Move the scene forward by the real time that passed, in small stable steps. This keeps the
+  // speed right on slow displays and catches up after the tab was in the background.
+  const MAX_CATCH_UP = 300; // seconds
+  function advanceTo(now) {
+    let left = Math.max(0, Math.min(MAX_CATCH_UP, (now - lastTime) / 1000));
+    lastTime = now;
+    const started = performance.now();
+    while (left > 0) {
+      const dt = left > 0.034 ? 1 / 60 : left;
+      simulate(dt);
+      left -= dt;
+      if (performance.now() - started > 400) break; // never block the page for long
+    }
+  }
+
+  // Browsers stop drawing hidden tabs, so a timer keeps the snow and the ghosts going there
+  let backgroundTimer = null;
+  function syncBackgroundTimer() {
+    clearInterval(backgroundTimer);
+    backgroundTimer = null;
+    if (!document.hidden) return;
+    releaseGrabbed();
+    backgroundTimer = setInterval(() => {
+      if (loopRunning) advanceTo(performance.now());
+    }, 1000);
+  }
+  document.addEventListener("visibilitychange", syncBackgroundTimer);
+
+  // The chat box can also move without changing size (e.g. when a scrollbar appears), which no
+  // resize event reports, so compare its position a few times a second
+  let boxPosKey = "";
+  let nextBoxCheck = 0;
+  function followChatBox(now) {
+    if (now < nextBoxCheck) return;
+    nextBoxCheck = now + 250;
+    const box = findChatBox();
+    if (!box) return;
+    const a = box.getBoundingClientRect();
+    const b = bgCanvas.getBoundingClientRect();
+    const key = Math.round(a.left - b.left) + "," + Math.round(a.top - b.top);
+    if (key === boxPosKey) return;
+    boxPosKey = key;
+    layout();
+  }
+
+  function render(now) {
+    followChatBox(now);
+    advanceTo(Math.max(now, lastTime));
+    const timeSec = now / 1000;
+
+    bgCtx.clearRect(0, 0, bgW, bgH);
+    dockCtx.clearRect(0, 0, dockW, dockH);
+
+    drawAurora(reduceMotion ? 0 : timeSec);
+
+    if (snowAlpha > 0.01) {
+      for (const f of flakes) {
         if (f.depth < FRONT_DEPTH) drawFlake(f);
       }
     }
 
     drawSnowbank();
-    updateTrees(dt);
     for (const t of trees) drawTree(t, timeSec);
     drawBottomSnowbank();
     drawSparkles(timeSec);
@@ -2663,8 +2727,6 @@
       bgCtx.fill();
     }
 
-    if (isBusy()) idleLeft = 4;
-    else idleLeft -= dt;
     if (idleLeft > 0) {
       requestAnimationFrame(render);
     } else {
@@ -2747,21 +2809,167 @@
     return bgH - boxBottom > 130;
   }
 
-  function ghostParent(g) {
-    if (g.stage === "top" && g.midBall && balls.indexOf(g.midBall) !== -1) return g.midBall;
-    if (g.stage !== "base" && g.baseBall && balls.indexOf(g.baseBall) !== -1) return g.baseBall;
-    return null;
+  // A job is one snowman being built. Several ghosts can share it, each making a different ball.
+  const JOB_FIELDS = {
+    targetX: "targetX",
+    onBottom: "onBottom",
+    tiers: "tiers",
+    rBase: "rBase",
+    style: "style",
+    baseBall: "base",
+    midBall: "mid"
+  };
+  function attachJob(g, job) {
+    g.job = job;
+    for (const [name, key] of Object.entries(JOB_FIELDS)) {
+      Object.defineProperty(g, name, {
+        configurable: true,
+        get: () => g.job[key],
+        set: (v) => {
+          g.job[key] = v;
+        }
+      });
+    }
   }
 
-  // Largest ball the current stage can carry without making the snowman top-heavy
+  // Bring a job up to date with the scene: balls may have been moved, stacked or smashed by hand
+  function syncJob(job) {
+    const alive = (b) => b && balls.indexOf(b) !== -1;
+    if (!alive(job.base) || job.base.stackBelow) job.base = null;
+    job.mid = null;
+    job.top = null;
+    if (!job.base) return;
+    const second = alive(job.base.stackAbove) ? job.base.stackAbove : null;
+    if (job.tiers === 3) {
+      job.mid = second;
+      job.top = second && alive(second.stackAbove) ? second.stackAbove : null;
+    } else {
+      job.top = second;
+    }
+    if (!job.base.grabbed) {
+      job.targetX = job.base.x;
+      job.onBottom = !isOverDockSurface(job.base.x, job.base.y);
+    }
+  }
+
+  function jobStages(job) {
+    return job.tiers === 3 ? ["base", "mid", "top"] : ["base", "top"];
+  }
+
+  function stageWorker(job, stage, self) {
+    return ghosts.find(
+      (o) => o !== self && o.job === job && o.phase !== "leave" && o.stage === stage
+    );
+  }
+
+  // The next ball that has to go on (null when the snowman is finished)
+  function neededStage(job) {
+    return jobStages(job).find((st) => !job[st]) || null;
+  }
+
+  // The next ball nobody is working on yet
+  function openStage(job, self) {
+    return jobStages(job).find((st) => !job[st] && !stageWorker(job, st, self)) || null;
+  }
+
+  function startStage(g, stage) {
+    g.stage = stage;
+    g.stageAge = 0;
+    g.targetR = ghostTargetR(g);
+    g.phase = "wait_snow";
+    g.t = 0;
+  }
+
+  // After finishing a ball: do the next one, help another ghost, or go home
+  function nextTask(g) {
+    ghostDrop(g);
+    syncJob(g.job);
+    let stage = openStage(g.job, g);
+    if (!stage) {
+      for (const o of ghosts) {
+        if (o === g || o.phase === "leave" || o.job === g.job) continue;
+        syncJob(o.job);
+        stage = openStage(o.job, g);
+        if (stage) {
+          attachJob(g, o.job);
+          break;
+        }
+      }
+    }
+    if (stage) startStage(g, stage);
+    else ghostLeave(g);
+  }
+
+  function ghostParent(g) {
+    if (g.stage === "base") return null;
+    return g.stage === "top" && g.job.tiers === 3 ? g.job.mid : g.job.base;
+  }
+
+  // Largest ball the current part can carry without making the snowman top-heavy
   function ghostMaxR(g) {
+    if (g.stage === "base") return 34;
     const parent = ghostParent(g);
-    return parent ? parent.r * 0.85 : Math.max(24, Math.min(34, g.rBase * 1.2));
+    if (!parent) return g.rBase * (g.stage === "mid" ? 0.9 : 0.62);
+    let max = parent.r * 0.93;
+    if (g.stage === "top" && g.job.tiers === 3 && g.job.base) {
+      const spare = 1.34 * g.job.base.r ** 2 - parent.r ** 2;
+      max = Math.min(max, Math.sqrt(Math.max(16, spare)));
+    }
+    return max;
   }
 
   function ghostTargetR(g) {
-    const want = g.rBase * (g.stage === "base" ? 1 : g.stage === "mid" ? 0.74 : 0.54);
+    const base = g.job.base ? Math.max(g.rBase, g.job.base.r) : g.rBase;
+    const want = base * (g.stage === "base" ? 1 : g.stage === "mid" ? 0.74 : 0.54);
     return Math.min(want, ghostMaxR(g) * 0.95);
+  }
+
+  // Shave a slightly oversized ball down to fit; the shavings fall back onto the floor
+  function trimBall(b, maxR) {
+    if (b.r <= maxR) return;
+    depositSnowArea(b.x, 20, Math.PI * (b.r * b.r - maxR * maxR), b.y);
+    emitSparks(b.x, b.y, 0, -30, 8);
+    b.r = maxR;
+  }
+
+  function claimLoose(g, ball) {
+    g.targetR = ghostTargetR(g);
+    ball._claimedByGhost = g;
+    g.claimBall = ball;
+    g.phase = "pick_loose";
+    g.t = 0;
+  }
+
+  // While holding a ball that is still too small: swap it for a better one lying around
+  function useBetterBall(g, dt) {
+    g.lookT = (g.lookT || 0) - dt;
+    if (g.lookT > 0) return false;
+    g.lookT = 0.25;
+    const held = g.activeBall;
+    if (!held || held.r >= g.targetR * 0.95) return false;
+    const better = findLooseBallForGhost(g, held.r * 1.15);
+    if (!better) return false;
+    held.noStack = true;
+    ghostDrop(g);
+    claimLoose(g, better);
+    return true;
+  }
+
+  // A ball too big for the body but bigger than the base becomes the new base;
+  // the old base is then free to be used as the next ball up
+  function adoptBiggerBase(job) {
+    if (!job.base || job.base.grabbed || job.base.stackAbove) return;
+    for (const b of balls) {
+      if (b.r > job.base.r * 1.05 && isLooseBall(b, null)) {
+        job.base.style = null;
+        job.base = b;
+        b.style = job.style;
+        job.targetX = b.x;
+        job.onBottom = !isOverDockSurface(b.x, b.y);
+        emitSparks(b.x, b.y - b.r, 0, -30, 6);
+        return;
+      }
+    }
   }
 
   // Keep a ghost's rolling target on the floor it is working on
@@ -2831,7 +3039,7 @@
     for (const b of balls) {
       if (b.ghostHeld || b.stackBelow) continue;
       if (!isOverDockSurface(b.x, b.y) !== onBottom) continue;
-      const inUse = b.stackAbove || ghosts.some((o) => o.baseBall === b || o.midBall === b);
+      const inUse = b.stackAbove || ghosts.some((o) => o.phase !== "leave" && o.job.base === b);
       if (inUse) list.push({ x: b.x, reach: b.r + 8 + 20 * patience, r: b.r });
     }
     return list;
@@ -2963,34 +3171,30 @@
     return bestX;
   }
 
-  function findLooseBallForGhost(g) {
+  // A resting ball that nobody holds, claims or has built into a snowman
+  function isLooseBall(b, self) {
+    return !(
+      b.grabbed ||
+      b.ghostHeld ||
+      b.stackBelow ||
+      b.stackAbove ||
+      (b._claimedByGhost && b._claimedByGhost !== self) ||
+      Math.hypot(b.vx, b.vy) > 80 ||
+      ghosts.some((o) => o.phase !== "leave" && o.job.base === b)
+    );
+  }
+
+  // Best available ball for the part a ghost is making: big ones first, then the nearest
+  function findLooseBallForGhost(g, minR = 0) {
+    const maxR = g.stage === "base" ? 34.5 : ghostMaxR(g) * 1.13;
     let best = null;
-    let bestDist = Infinity;
+    let bestScore = -Infinity;
     for (const b of balls) {
-      if (
-        b === g.baseBall ||
-        b === g.midBall ||
-        b.grabbed ||
-        b.ghostHeld ||
-        b.stackBelow ||
-        b.stackAbove ||
-        (b._claimedByGhost && b._claimedByGhost !== g)
-      ) {
-        continue;
-      }
-      // Don't steal a base/mid ball that another ghost is actively building on
-      let inUse = false;
-      for (const otherG of ghosts) {
-        if (otherG.baseBall === b || otherG.midBall === b) {
-          inUse = true;
-          break;
-        }
-      }
-      if (inUse) continue;
-      if (b.r > ghostMaxR(g)) continue;
-      const d = Math.hypot(b.x - g.x, b.y - g.y);
-      if (d < bestDist) {
-        bestDist = d;
+      if (b.r < minR || b.r > maxR || b === g.job.base || !isLooseBall(b, g)) continue;
+      const score = Math.min(b.r, g.stage === "base" ? 34 : g.targetR * 1.3) -
+        Math.hypot(b.x - g.x, b.y - g.y) / 60;
+      if (score > bestScore) {
+        bestScore = score;
         best = b;
       }
     }
@@ -3054,11 +3258,6 @@
       lane,
       x: bgW - 45 - lane * 38,
       y: 40 + Math.random() * 12,
-      targetX,
-      onBottom,
-      tiers,
-      rBase,
-      style: makeSnowmanStyle(design),
       outfit: GHOST_OUTFITS[nextOutfit++ % GHOST_OUTFITS.length],
       hatSway: 0,
       stage: "base",
@@ -3070,17 +3269,21 @@
       rollGoalX: spot.h >= 2.2 ? spot.x : targetX,
       activeBall: null,
       claimBall: null,
-      targetR: rBase,
-      baseBall: null,
-      midBall: null
+      targetR: rBase
     };
+    attachJob(g, {
+      targetX,
+      onBottom,
+      tiers,
+      rBase,
+      style: makeSnowmanStyle(design),
+      base: null,
+      mid: null,
+      top: null
+    });
 
     const loose = findLooseBallForGhost(g);
-    if (loose) {
-      loose._claimedByGhost = g;
-      g.claimBall = loose;
-      g.phase = "pick_loose";
-    }
+    if (loose) claimLoose(g, loose);
     ghosts.push(g);
     setButtonBusy(ghostBtn, ghosts.length >= maxGhosts());
     wake();
@@ -3090,7 +3293,9 @@
     for (let i = ghosts.length - 1; i >= 0; i--) {
       const g = ghosts[i];
       g.t += dt;
+      g.stageAge = (g.stageAge || 0) + dt;
       // The hat tip trails behind the direction of travel
+      if (g.phase !== "carry_home") g.waiting = false;
       g.waited =
         g.phase === "wait_snow" || g.phase === "scout"
           ? (g.waited || 0) + dt
@@ -3100,9 +3305,11 @@
       if (plow.active && g.phase !== "leave") {
         ghostLeave(g);
       }
-      // The snowman being built was destroyed: nothing left to finish
-      if (g.stage !== "base" && g.phase !== "leave" && !ghostParent(g)) {
-        ghostLeave(g);
+      if (g.phase !== "leave") {
+        syncJob(g.job);
+        adoptBiggerBase(g.job);
+        // Someone else already added this part: move on to whatever is still open
+        if (g.job[g.stage]) nextTask(g);
       }
 
       clampRollGoal(g);
@@ -3117,10 +3324,7 @@
         flyGhost(g, g.targetX, homeSurfY - 14, true, dt);
         const loose = findLooseBallForGhost(g);
         if (loose) {
-          loose._claimedByGhost = g;
-          g.claimBall = loose;
-          g.phase = "pick_loose";
-          g.t = 0;
+          claimLoose(g, loose);
         } else if (p >= 1) {
           g.phase = "wait_snow";
           g.t = 0;
@@ -3150,7 +3354,25 @@
           g.activeBall = target;
           g.rollFloorBottom = !isOverDockSurface(target.x, target.y + target.r);
           g.rollGoalX = target.x;
-          g.phase = target.r >= g.targetR ? "carry_home" : "carry_to_snow";
+          trimBall(target, ghostMaxR(g));
+          // A big enough ball makes a fine base right where it is
+          if (
+            g.stage === "base" &&
+            target.r >= g.targetR * 0.9 &&
+            (g.rollFloorBottom
+              ? target.x > 45 && target.x < bgW - 45 && isBottomRoomy()
+              : target.x > dockLeft + 34 && target.x < dockLeft + dockW - 34)
+          ) {
+            target.grabbed = false;
+            target.ghostHeld = false;
+            g.activeBall = null;
+            g.job.base = target;
+            target.style = g.style;
+            emitSparks(target.x, target.y + target.r, 0, -30, 6);
+            nextTask(g);
+            continue;
+          }
+          g.phase = target.r >= g.targetR * 0.9 ? "carry_home" : "carry_to_snow";
           g.t = 0;
         }
       } else if (g.phase === "wait_snow") {
@@ -3158,10 +3380,7 @@
         const loose = findLooseBallForGhost(g);
         if (loose) {
           g.targetR = ghostTargetR(g);
-          loose._claimedByGhost = g;
-          g.claimBall = loose;
-          g.phase = "pick_loose";
-          g.t = 0;
+          claimLoose(g, loose);
           continue;
         }
         // Hover at home position until there is snow on the floor to roll
@@ -3177,10 +3396,7 @@
       } else if (g.phase === "seek_snow") {
         const loose = findLooseBallForGhost(g);
         if (loose) {
-          loose._claimedByGhost = g;
-          g.claimBall = loose;
-          g.phase = "pick_loose";
-          g.t = 0;
+          claimLoose(g, loose);
           continue;
         }
         // Fly directly over to the snowy area on the floor before starting to roll
@@ -3206,9 +3422,17 @@
         }
       } else if (g.phase === "scout") {
         // Rise with the ball, look left and right, then head for the snowiest area on either floor
+        if (useBetterBall(g, dt)) continue;
         const b = g.activeBall;
         if (!b || balls.indexOf(b) === -1) {
           g.phase = "wait_snow";
+          g.t = 0;
+          continue;
+        }
+        // Nearly full size is good enough, and after a long search a smaller ball will do too
+        const enough = Math.max(0.55, 0.88 - Math.max(0, (g.stageAge || 0) - 12) * 0.02);
+        if (b.r >= g.targetR * enough) {
+          g.phase = "carry_home";
           g.t = 0;
           continue;
         }
@@ -3229,6 +3453,7 @@
         }
       } else if (g.phase === "carry_to_snow") {
         // Carry the ball through the air to the next snowy spot, which may be on the other floor
+        if (useBetterBall(g, dt)) continue;
         const b = g.activeBall;
         if (!b || balls.indexOf(b) === -1) {
           g.phase = "wait_snow";
@@ -3258,6 +3483,7 @@
           g.t = 0;
         }
       } else if (g.phase === "roll_snow") {
+        if (useBetterBall(g, dt)) continue;
         const b = g.activeBall;
         if (!b || balls.indexOf(b) === -1) {
           g.phase = "wait_snow";
@@ -3360,7 +3586,7 @@
           if (Math.hypot(other.x - b.x, other.y - b.y) <= b.r + other.r + 3) {
             let inUseByGhost = false;
             for (const og of ghosts) {
-              if (og.baseBall === other || og.midBall === other) {
+              if (og.phase !== "leave" && og.job.base === other) {
                 inUseByGhost = true;
                 break;
               }
@@ -3406,68 +3632,64 @@
           continue;
         }
 
-        let destX = g.targetX;
-        let destY = homeSurfY - b.r;
-        let parent = null;
-
-        if (g.stage === "mid" || g.stage === "top") {
-          parent = ghostParent(g);
-          // Someone moved or topped the unfinished snowman: put the ball down and leave
-          if (
-            parent.grabbed ||
-            parent.stackAbove ||
-            b.r > parent.r * 0.98 ||
-            getChainInfo(parent).length >= 3
-          ) {
-            ghostLeave(g);
+        // Balls go on in order. If the ghost making the part below is gone, take over that part
+        const need = neededStage(g.job);
+        if (need && need !== g.stage && !stageWorker(g.job, need, g)) {
+          g.stage = need;
+          g.targetR = ghostTargetR(g);
+          trimBall(b, ghostMaxR(g));
+          if (b.r < g.targetR * 0.8 && (g.stageAge || 0) < 30) {
+            g.phase = "scout";
+            g.t = 0;
             continue;
           }
+        }
+        const parent = ghostParent(g);
+        const waiting = need !== g.stage || (parent && parent.grabbed);
+
+        let destX = g.targetX;
+        let destY = homeSurfY - b.r;
+        if (parent && !waiting) {
+          trimBall(b, ghostMaxR(g));
           destX = parent.x;
           destY = parent.y - (parent.r * 0.72 + b.r * 0.72);
         }
 
+        g.waiting = !!waiting;
+        if (waiting) {
+          // Hover beside the snowman so the ghost with the part below can get in
+          const side = g.targetX > bgW - 130 ? -1 : g.targetX < 130 ? 1 : g.lane % 2 ? -1 : 1;
+          destX += side * 92;
+        }
         const dx = destX - b.x;
-        const hold = mustHold(g, destX, g.onBottom);
+        const hold = waiting || mustHold(g, destX, g.onBottom);
         const dy = destY - (hold ? cruiseHeight(g) : glideOffset(g, dx)) - b.y;
-        const dist = hold ? Math.max(5, Math.hypot(dx, dy)) : Math.hypot(dx, dy);
-        const carrySpeed = 300;
-        if (dist > 4) {
-          const step = Math.min(dist, carrySpeed * dt);
-          b.x += (dx / dist) * step;
-          b.y += (dy / dist) * step;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 4 || hold) {
+          const step = Math.min(dist, 300 * dt);
+          if (dist > 0.5) {
+            b.x += (dx / dist) * step;
+            b.y += (dy / dist) * step;
+          }
           if (Math.abs(dx) > 3) g.dir = dx > 0 ? 1 : -1;
         } else {
+          g.waiting = false;
           b.x = destX;
           b.y = destY;
           b.grabbed = false;
           b.ghostHeld = false;
-
-          if (g.stage === "base") {
-            g.baseBall = b;
-            b.style = g.style;
-            g.activeBall = null;
-            g.stage = g.tiers === 3 ? "mid" : "top";
-            g.phase = "wait_snow";
-            g.t = 0;
-            emitSparks(b.x, b.y + b.r, 0, -30, 5);
-          } else {
+          g.activeBall = null;
+          if (parent) {
             b.stackBelow = parent;
             parent.stackAbove = b;
             checkWeightStability();
-            if (g.stage === "mid") {
-              g.midBall = b;
-              g.activeBall = null;
-              g.stage = "top";
-              g.phase = "wait_snow";
-              g.t = 0;
-              emitSparks(b.x, b.y, 0, -35, 6);
-            } else {
-              g.activeBall = null;
-              emitSparks(b.x, b.y, 0, -40, 8, 1.1);
-              g.phase = "leave";
-              g.t = 0;
-            }
+          } else {
+            g.job.base = b;
+            b.style = g.style;
           }
+          emitSparks(b.x, b.y, 0, -35, 7);
+          nextTask(g);
+          continue;
         }
         followBall(g, b, 12, 16, dt);
       } else if (g.phase === "leave") {
@@ -3500,9 +3722,14 @@
         const aGround = a.phase === "roll_snow";
         const bGround = b.phase === "roll_snow";
         if (aGround && bGround) continue; // handled by turning back while rolling
-        const mover = aGround ? b : bGround ? a : a.lane > b.lane ? a : b;
+        // Ghosts with something to deliver have right of way over waiting ones
+        const rank = (g) =>
+          (g.phase !== "carry_home" ? 100 : g.waiting ? 200 : 0) + g.lane;
+        const mover = aGround ? b : bGround ? a : rank(a) > rank(b) ? a : b;
         const other = mover === a ? b : a;
         const side = Math.sign(mover.x - other.x) || (mover.lane % 2 ? 1 : -1);
+        // Nobody is kept from landing for long
+        if (mover.t > 5 && !mover.waiting) continue;
         const push = Math.min(1, (reach - dist) / 18);
         const moveX = side * 150 * push * dt;
         const moveY = -330 * push * dt;

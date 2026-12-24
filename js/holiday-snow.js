@@ -752,30 +752,55 @@
     if (plow.phase === "dock") {
       const groundY = dockTop + dockFlatBottom;
 
-      // Clear dock snow at blade (only when moving forward, or sweep cleared path behind)
-      if (bladeX >= dockLeft && bladeX <= dockLeft + dockW + 10) {
+      // Bulldoze snow ahead of the blade (conserving snow into a growing pile in front + scattering some)
+      if (!plow.reversing && bladeX >= dockLeft && bladeX <= dockLeft + dockW + 6) {
         const bladeIdx = Math.min(
           cols - 1,
           Math.max(0, Math.floor((bladeX - dockLeft) / STEP))
         );
-        const startIdx = Math.max(0, bladeIdx - 4);
-        let clearedSum = 0;
+        const startIdx = Math.max(0, bladeIdx - 3);
+        let scooped = 0;
         for (let i = startIdx; i <= bladeIdx; i++) {
-          if (heights[i] > 0.25) {
-            clearedSum += heights[i];
+          if (heights[i] > 0.15) {
+            scooped += heights[i];
             heights[i] = 0;
           }
         }
-        if (clearedSum > 0.5) {
+        if (scooped > 0.4) {
+          // ~72% builds up into a snow wave directly in front of the blade
+          const pushTotal = scooped * 0.72;
+          let remaining = pushTotal;
+          for (let offset = 2; offset <= 7; offset++) {
+            const aheadIdx = bladeIdx + offset;
+            if (aheadIdx < cols) {
+              const share = pushTotal / 6;
+              heights[aheadIdx] = Math.min(72, heights[aheadIdx] + share);
+              remaining -= share;
+            }
+          }
+          // If at the right edge of the dock, the pushed snow spills off onto the bottom floor
+          if (remaining > 0.5 && snowClods.length < 220) {
+            snowClods.push({
+              x: dockLeft + dockW + 2,
+              y: groundY + 4,
+              vx: 25 + Math.random() * 35,
+              vy: 15 + Math.random() * 25,
+              r: 2.2 + Math.random() * 2.2,
+              snowAmount: remaining * 0.8,
+              ignoreDock: true,
+              shade: "#f4f3ef"
+            });
+          }
+
+          // ~18% scatters as sparks & small clods; heavy piles spill over the blade behind
           emitSparks(bladeX + 2, groundY - 6, 155, -75, 5, 1.25);
-          // Heavy snow mountain overflows over the blade and spills behind the vehicle!
-          if (!plow.reversing && clearedSum > 55 && plow.reverseCount < 3) {
+          if (scooped > 55 && plow.reverseCount < 3) {
             spawnPlowSpillBehind(plow.x, groundY, 1, 1.8, 3);
           }
         }
       }
 
-      // Snowmen/snowballs hit by the blade shatter, spilling some snow behind the vehicle
+      // Snowmen/snowballs hit by the blade shatter, spilling snow both ahead and behind
       for (let i = balls.length - 1; i >= 0; i--) {
         const b = balls[i];
         if (
@@ -784,8 +809,10 @@
           b.x >= plow.x - 36
         ) {
           emitSparks(b.x, b.y, 165, -80, 10, 1.3);
-          const spillCount = Math.max(3, Math.min(10, Math.round(b.r * 0.45)));
-          const perClod = (Math.PI * b.r * b.r * 0.06) / spillCount;
+          const aheadX = Math.min(dockLeft + dockW - 8, bladeX + 18);
+          depositSnowAt(aheadX, 18, b.r * 0.45, groundY);
+          const spillCount = Math.max(3, Math.min(9, Math.round(b.r * 0.4)));
+          const perClod = (Math.PI * b.r * b.r * 0.05) / spillCount;
           if (!plow.reversing && plow.reverseCount < 3) {
             spawnPlowSpillBehind(plow.x, groundY, 1, perClod, spillCount);
           }
@@ -822,6 +849,27 @@
       }
 
       if (!plow.reversing && plow.x > dockLeft + dockW - 22) {
+        // Push any remaining edge snow off the right side onto the bottom floor
+        let edgeLeftover = 0;
+        for (let i = Math.max(0, cols - 10); i < cols; i++) {
+          edgeLeftover += heights[i];
+          heights[i] = 0;
+        }
+        if (edgeLeftover > 1) {
+          const n = Math.min(14, Math.max(3, Math.round(edgeLeftover / 8)));
+          for (let k = 0; k < n; k++) {
+            snowClods.push({
+              x: dockLeft + dockW + 2,
+              y: groundY + 4,
+              vx: 25 + Math.random() * 45,
+              vy: 10 + Math.random() * 25,
+              r: 2.2 + Math.random() * 2.4,
+              snowAmount: (edgeLeftover * 0.7) / n,
+              ignoreDock: true,
+              shade: "#f4f3ef"
+            });
+          }
+        }
         for (let i = 0; i < cols; i++) heights[i] = 0;
         plow.phase = "bottom";
         plow.dir = -1;
@@ -833,24 +881,34 @@
       return;
     }
 
-    // Phase 2 ("bottom"): drive right-to-left along the bottom floor
+    // Phase 2 ("bottom"): drive right-to-left along the bottom floor, bulldozing snow ahead
     const groundY = bgH;
-    if (bladeX >= -10 && bladeX <= bgW + 10) {
+    if (!plow.reversing && bladeX >= -10 && bladeX <= bgW + 10) {
       const bladeIdx = Math.max(
         0,
         Math.min(bottomCols - 1, Math.floor(bladeX / STEP))
       );
-      const endIdx = Math.min(bottomCols - 1, bladeIdx + 4);
-      let clearedSum = 0;
+      const endIdx = Math.min(bottomCols - 1, bladeIdx + 3);
+      let scooped = 0;
       for (let i = bladeIdx; i <= endIdx; i++) {
-        if (bottomHeights[i] > 0.25) {
-          clearedSum += bottomHeights[i];
+        if (bottomHeights[i] > 0.15) {
+          scooped += bottomHeights[i];
           bottomHeights[i] = 0;
         }
       }
-      if (clearedSum > 0.5) {
+      if (scooped > 0.4) {
+        const pushTotal = scooped * 0.72;
+        for (let offset = 2; offset <= 7; offset++) {
+          const aheadIdx = bladeIdx - offset;
+          if (aheadIdx >= 0) {
+            bottomHeights[aheadIdx] = Math.min(
+              135,
+              bottomHeights[aheadIdx] + pushTotal / 6
+            );
+          }
+        }
         emitSparks(bladeX - 2, groundY - 6, -155, -75, 5, 1.25);
-        if (!plow.reversing && clearedSum > 55 && plow.reverseCount < 3) {
+        if (scooped > 55 && plow.reverseCount < 3) {
           spawnPlowSpillBehind(plow.x, groundY, -1, 1.8, 3);
         }
       }
@@ -860,8 +918,10 @@
       const b = balls[i];
       if (b.x >= bladeX - b.r * 0.7 && b.x <= plow.x + 36) {
         emitSparks(b.x, b.y, -165, -80, 10, 1.3);
-        const spillCount = Math.max(3, Math.min(10, Math.round(b.r * 0.45)));
-        const perClod = (Math.PI * b.r * b.r * 0.06) / spillCount;
+        const aheadX = Math.max(8, bladeX - 18);
+        depositSnowAt(aheadX, 18, b.r * 0.45, groundY);
+        const spillCount = Math.max(3, Math.min(9, Math.round(b.r * 0.4)));
+        const perClod = (Math.PI * b.r * b.r * 0.05) / spillCount;
         if (!plow.reversing && plow.reverseCount < 3) {
           spawnPlowSpillBehind(plow.x, groundY, -1, perClod, spillCount);
         }

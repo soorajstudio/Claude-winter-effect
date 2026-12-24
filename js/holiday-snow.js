@@ -124,7 +124,7 @@
       const localX = globalX - dockLeft;
       const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
       const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
-      const maxH = dockH - 12;
+      const maxH = 72;
 
       for (let i = iMin; i <= iMax; i++) {
         const dist = Math.abs(i * STEP - localX);
@@ -952,25 +952,26 @@
       }
     }
 
-    // 1b. Gentle edge spill: excess snow at the chat box lip trickles down cleanly onto the bottom floor
+    // 1b. Gentle edge spill: excess snow at the chat box lip cascades down onto the bottom floor
     const maxEdgeSnow = 4;
     if (cols > 2 && !plow.active) {
       if (heights[0] > maxEdgeSnow) {
         const spill = (heights[0] - maxEdgeSnow) * 0.35;
         heights[0] -= spill;
         leftSpillAccum += spill;
-        if (leftSpillAccum >= 2.2) {
-          const amount = Math.min(leftSpillAccum, 3.5);
+        if (leftSpillAccum >= 1.6) {
+          const amount = Math.min(leftSpillAccum, 3.2);
           leftSpillAccum -= amount;
-          if (snowClods.length < 180) {
+          if (snowClods.length < 200) {
             snowClods.push({
-              x: dockLeft - 1,
-              y: dockTop + dockFlatBottom + 4,
-              vx: -5 - Math.random() * 10,
-              vy: 12 + Math.random() * 18,
-              r: 1.8 + Math.random() * 1.6,
-              snowAmount: amount * 0.8,
-              shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+              x: dockLeft - 10,
+              y: dockTop + dockFlatBottom + 6,
+              vx: -20 - Math.random() * 24,
+              vy: 18 + Math.random() * 28,
+              r: 2.0 + Math.random() * 2.0,
+              snowAmount: amount * 0.9,
+              ignoreDock: true,
+              shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
             });
           }
         }
@@ -980,25 +981,26 @@
         const spill = (heights[last] - maxEdgeSnow) * 0.35;
         heights[last] -= spill;
         rightSpillAccum += spill;
-        if (rightSpillAccum >= 2.2) {
-          const amount = Math.min(rightSpillAccum, 3.5);
+        if (rightSpillAccum >= 1.6) {
+          const amount = Math.min(rightSpillAccum, 3.2);
           rightSpillAccum -= amount;
-          if (snowClods.length < 180) {
+          if (snowClods.length < 200) {
             snowClods.push({
-              x: dockLeft + dockW + 1,
-              y: dockTop + dockFlatBottom + 4,
-              vx: 5 + Math.random() * 10,
-              vy: 12 + Math.random() * 18,
-              r: 1.8 + Math.random() * 1.6,
-              snowAmount: amount * 0.8,
-              shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+              x: dockLeft + dockW + 10,
+              y: dockTop + dockFlatBottom + 6,
+              vx: 20 + Math.random() * 24,
+              vy: 18 + Math.random() * 28,
+              r: 2.0 + Math.random() * 2.0,
+              snowAmount: amount * 0.9,
+              ignoreDock: true,
+              shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
             });
           }
         }
       }
     }
 
-    // 2. Collapse snow clods falling onto the floor
+    // 2. Collapse & edge-spill snow clods falling onto the floor
     const gravity = 640;
     for (let i = snowClods.length - 1; i >= 0; i--) {
       const c = snowClods[i];
@@ -1012,9 +1014,14 @@
         continue;
       }
 
-      const surfY = getSnowSurfaceY(c.x, c.y);
+      const surfY = c.ignoreDock
+        ? getBottomSnowSurfaceY(c.x)
+        : getSnowSurfaceY(c.x, c.y);
       if (c.y >= surfY) {
-        depositSnowAt(c.x, 18, c.snowAmount * 0.9, c.y);
+        depositSnowAt(c.x, 18, c.snowAmount * 0.9, c.ignoreDock ? bgH : c.y);
+        if (c.ignoreDock && Math.random() < 0.35) {
+          emitSparks(c.x, surfY, c.vx * 0.25, -18, 2, 0.9);
+        }
         snowClods.splice(i, 1);
       }
     }
@@ -1279,6 +1286,10 @@
       bgCtx.fill();
     }
 
+    bgCtx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+    bgCtx.lineWidth = 1.5;
+    bgCtx.stroke();
+
     bgCtx.restore();
   }
 
@@ -1337,6 +1348,10 @@
       dockCtx.fillStyle = grainPattern;
       dockCtx.fill();
     }
+
+    dockCtx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+    dockCtx.lineWidth = 1.5;
+    dockCtx.stroke();
 
     dockCtx.restore();
   }

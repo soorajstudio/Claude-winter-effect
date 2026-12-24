@@ -1098,6 +1098,9 @@
       b.lookX += (tx - b.lookX) * ease;
       b.lookY += (ty - b.lookY) * ease;
     }
+
+    // 7. Animated ghost builders
+    updateGhosts(dt);
   }
 
   function drawAurora(timeSec) {
@@ -1488,6 +1491,7 @@
     }
 
     drawSnowplow(timeSec);
+    drawGhosts(timeSec);
 
     for (const s of sparks) {
       const a = Math.max(0, Math.min(1, s.life / s.maxLife));
@@ -1522,33 +1526,172 @@
     snowplowBtn.addEventListener("click", startSnowplow);
   }
 
-  function spawnSnowmanAt(x, onBottom, tiers) {
-    const rBase = 17 + Math.random() * 5;
-    const rMid = rBase * 0.74;
-    const rTop = rBase * 0.54;
-    const surfY = onBottom
-      ? getBottomSnowSurfaceY(x)
-      : getSnowSurfaceY(x, dockTop + dockFlatBottom);
-    const startY = surfY - rBase - 24;
+  const ghosts = [];
 
-    const base = createBall(x, startY, rBase);
-    if (tiers === 2) {
-      const top = createBall(x, startY - (rBase * 0.72 + rTop * 0.72), rTop);
-      top.stackBelow = base;
-      base.stackAbove = top;
-    } else {
-      const mid = createBall(x, startY - (rBase * 0.72 + rMid * 0.72), rMid);
-      mid.stackBelow = base;
-      base.stackAbove = mid;
-      const top = createBall(
-        x,
-        mid.y - (rMid * 0.72 + rTop * 0.72),
-        rTop
-      );
-      top.stackBelow = mid;
-      mid.stackAbove = top;
+  function spawnGhostBuilder() {
+    const onBottom = Math.random() < 0.38;
+    const targetX = onBottom
+      ? 75 + Math.random() * Math.max(120, bgW - 150)
+      : dockLeft + 44 + Math.random() * Math.max(80, dockW - 88);
+    const tiers = Math.random() > 0.35 ? 3 : 2;
+    const rBase = 17 + Math.random() * 4;
+
+    ghosts.push({
+      x: bgW - 45 + (Math.random() - 0.5) * 30,
+      y: 34 + Math.random() * 22,
+      targetX,
+      onBottom,
+      tiers,
+      rBase,
+      phase: "fly_in",
+      t: 0,
+      alpha: 0,
+      dir: -1,
+      rollStartX: Math.max(
+        onBottom ? 35 : dockLeft + 24,
+        targetX - 42
+      ),
+      baseBall: null,
+      midBall: null
+    });
+  }
+
+  function updateGhosts(dt) {
+    for (let i = ghosts.length - 1; i >= 0; i--) {
+      const g = ghosts[i];
+      g.t += dt;
+
+      if (plow.active && g.phase !== "leave") {
+        g.phase = "leave";
+        g.t = 0;
+        if (g.baseBall) g.baseBall.grabbed = false;
+      }
+
+      const surfY = g.onBottom
+        ? getBottomSnowSurfaceY(g.targetX)
+        : getSnowSurfaceY(g.targetX, dockTop + dockFlatBottom);
+
+      if (g.phase === "fly_in") {
+        const dur = 0.55;
+        const p = Math.min(1, g.t / dur);
+        const destX = g.rollStartX;
+        const destY = surfY - 22;
+        g.alpha = Math.min(0.92, p * 2.2);
+        g.dir = destX >= g.x ? 1 : -1;
+        g.x += (destX - g.x) * Math.min(1, dt * 6.5);
+        g.y += (destY - g.y) * Math.min(1, dt * 6.5);
+        if (p >= 1) {
+          g.phase = "roll_base";
+          g.t = 0;
+          g.baseBall = createBall(g.rollStartX, surfY - 8, 8);
+          g.baseBall.grabbed = true;
+          emitSparks(g.rollStartX, surfY, 0, -25, 4);
+        }
+      } else if (g.phase === "roll_base") {
+        const dur = 0.65;
+        const p = Math.min(1, g.t / dur);
+        const curX = g.rollStartX + (g.targetX - g.rollStartX) * p;
+        const curSurfY = g.onBottom
+          ? getBottomSnowSurfaceY(curX)
+          : getSnowSurfaceY(curX, dockTop + dockFlatBottom);
+        const curR = 8 + (g.rBase - 8) * p;
+        g.dir = g.targetX >= g.rollStartX ? 1 : -1;
+        g.x = curX - g.dir * 14;
+        g.y = curSurfY - curR - 14;
+        if (g.baseBall) {
+          g.baseBall.r = curR;
+          g.baseBall.x = curX;
+          g.baseBall.y = curSurfY - curR;
+        }
+        if (Math.random() < 0.45) {
+          emitSparks(curX, curSurfY, -g.dir * 35, -15, 2);
+        }
+        if (p >= 1) {
+          if (g.baseBall) g.baseBall.grabbed = false;
+          g.phase = g.tiers === 3 ? "stack_mid" : "stack_top";
+          g.t = 0;
+        }
+      } else if (g.phase === "stack_mid") {
+        const dur = 0.42;
+        const p = Math.min(1, g.t / dur);
+        const rMid = g.rBase * 0.74;
+        const base = g.baseBall;
+        g.x = (base ? base.x : g.targetX) + Math.sin(p * Math.PI) * 16;
+        g.y = (base ? base.y - base.r - rMid : surfY - 40) - 18 * (1 - p);
+        if (p >= 1 && base) {
+          const mid = createBall(
+            base.x,
+            base.y - (base.r * 0.72 + rMid * 0.72),
+            rMid
+          );
+          mid.stackBelow = base;
+          base.stackAbove = mid;
+          g.midBall = mid;
+          emitSparks(mid.x, mid.y, 0, -35, 6);
+          g.phase = "stack_top";
+          g.t = 0;
+        }
+      } else if (g.phase === "stack_top") {
+        const dur = 0.42;
+        const p = Math.min(1, g.t / dur);
+        const rTop = g.rBase * 0.54;
+        const parent = g.midBall || g.baseBall;
+        g.x = (parent ? parent.x : g.targetX) - Math.sin(p * Math.PI) * 14;
+        g.y = (parent ? parent.y - parent.r - rTop : surfY - 56) - 18 * (1 - p);
+        if (p >= 1 && parent) {
+          const top = createBall(
+            parent.x,
+            parent.y - (parent.r * 0.72 + rTop * 0.72),
+            rTop
+          );
+          top.stackBelow = parent;
+          parent.stackAbove = top;
+          emitSparks(top.x, top.y, 0, -40, 8, 1.1);
+          g.phase = "leave";
+          g.t = 0;
+        }
+      } else if (g.phase === "leave") {
+        const dur = 0.7;
+        const p = Math.min(1, g.t / dur);
+        g.y -= 95 * dt;
+        g.x += Math.sin(g.t * 8) * 18 * dt;
+        g.alpha = Math.max(0, 0.92 * (1 - p));
+        if (p >= 1) {
+          ghosts.splice(i, 1);
+        }
+      }
     }
-    emitSparks(x, surfY - 6, 0, -45, 8, 1.1);
+  }
+
+  function drawGhosts(timeSec) {
+    for (const g of ghosts) {
+      if (g.alpha <= 0.01) continue;
+      const bob = Math.sin(timeSec * 5 + g.targetX) * 2.5;
+      bgCtx.save();
+      bgCtx.globalAlpha = g.alpha;
+      bgCtx.translate(g.x, g.y + bob);
+
+      // Cute translucent white ghost body
+      bgCtx.fillStyle = "rgba(244, 246, 250, 0.92)";
+      bgCtx.beginPath();
+      bgCtx.arc(0, -4, 12, Math.PI, 0, false);
+      bgCtx.lineTo(12, 11);
+      bgCtx.quadraticCurveTo(8, 15, 4, 11);
+      bgCtx.quadraticCurveTo(0, 15, -4, 11);
+      bgCtx.quadraticCurveTo(-8, 15, -12, 11);
+      bgCtx.closePath();
+      bgCtx.fill();
+
+      // Ghost eyes looking toward work
+      bgCtx.fillStyle = "#1c1e22";
+      const ex = g.dir * 2.2;
+      bgCtx.beginPath();
+      bgCtx.arc(-3.5 + ex, -4, 1.8, 0, Math.PI * 2);
+      bgCtx.arc(3.5 + ex, -4, 1.8, 0, Math.PI * 2);
+      bgCtx.fill();
+
+      bgCtx.restore();
+    }
   }
 
   if (ghostBtn) {
@@ -1561,15 +1704,7 @@
           toggleBtn.setAttribute("aria-pressed", "true");
         }
       }
-      const count = 1 + Math.floor(Math.random() * 3);
-      for (let i = 0; i < count; i++) {
-        const onBottom = Math.random() < 0.35;
-        const x = onBottom
-          ? 70 + Math.random() * Math.max(120, bgW - 140)
-          : dockLeft + 36 + Math.random() * Math.max(80, dockW - 72);
-        const tiers = Math.random() > 0.45 ? 3 : 2;
-        spawnSnowmanAt(x, onBottom, tiers);
-      }
+      spawnGhostBuilder();
     });
   }
 

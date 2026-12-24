@@ -83,7 +83,9 @@
   const STEP = 4;
   const MIN_ROLL_SNOW = 1.2;
   let dockW = 656,
-    dockH = 148;
+    dockH = 168,
+    dockCornerR = 18,
+    dockFlatBottom = 146;
   let dockLeft = 0,
     dockTop = 0;
   let cols = 0;
@@ -216,23 +218,36 @@
     heights = next;
   }
 
+  function getDockCornerDrop(localX) {
+    const d = Math.min(localX, dockW - localX);
+    if (d >= dockCornerR || d < 0) return 0;
+    const dx = dockCornerR - d;
+    return dockCornerR - Math.sqrt(Math.max(0, dockCornerR * dockCornerR - dx * dx));
+  }
+
   function positionDockCanvas() {
     if (!dockEl) return;
     const composer =
       dockEl.querySelector('[data-cds="ChatComposerDock"]') || dockEl;
+    const roundedBox =
+      composer.querySelector('[class*="rounded"]') || composer;
     const compRect = composer.getBoundingClientRect();
     const bgRect = bgCanvas.getBoundingClientRect();
     const offsetParent = dockCanvas.offsetParent || document.body;
     const parentRect = offsetParent.getBoundingClientRect();
 
+    const parsedR = parseFloat(getComputedStyle(roundedBox).borderTopLeftRadius);
+    dockCornerR = Number.isFinite(parsedR) && parsedR > 2 ? Math.min(28, parsedR) : 18;
+
     dockW = Math.max(280, Math.round(compRect.width || 656));
-    dockH = 148;
+    dockH = 168;
+    dockFlatBottom = dockH - Math.ceil(dockCornerR) - 2;
 
     dockLeft = compRect.left - bgRect.left;
-    dockTop = compRect.top - bgRect.top - dockH + 2;
+    dockTop = compRect.top - bgRect.top - dockFlatBottom;
 
     const relLeft = compRect.left - parentRect.left;
-    const relTop = compRect.top - parentRect.top - dockH + 2;
+    const relTop = compRect.top - parentRect.top - dockFlatBottom;
 
     dockCanvas.style.width = dockW + "px";
     dockCanvas.style.height = dockH + "px";
@@ -272,13 +287,13 @@
       return getBottomSnowSurfaceY(globalX);
     }
     const localX = Math.max(0, Math.min(dockW, globalX - dockLeft));
-    if (cols === 0) return dockTop + dockH - 2;
+    if (cols === 0) return dockTop + dockFlatBottom;
     const fIdx = Math.max(0, Math.min(cols - 1, localX / STEP));
     const i0 = Math.floor(fIdx);
     const i1 = Math.min(cols - 1, i0 + 1);
     const frac = fIdx - i0;
     const h = heights[i0] * (1 - frac) + heights[i1] * frac;
-    return dockTop + dockH - 2 - h;
+    return dockTop + dockFlatBottom + getDockCornerDrop(localX) - h;
   }
 
   function consumeSnowAt(globalX, radiusPx, depthToTake, yHint) {
@@ -639,7 +654,9 @@
     grabbedBall.y = pos.y;
 
     const onDock = isOverDockSurface(grabbedBall.x, grabbedBall.y + grabbedBall.r);
-    const floorY = onDock ? dockTop + dockH - 2 : bgH;
+    const floorY = onDock
+      ? dockTop + dockFlatBottom + getDockCornerDrop(Math.max(0, Math.min(dockW, grabbedBall.x - dockLeft)))
+      : bgH;
     const surfY = getSnowSurfaceY(grabbedBall.x, grabbedBall.y + grabbedBall.r);
     if (grabbedBall.y + grabbedBall.r >= surfY - 4) {
       const prevY = grabbedBall.y;
@@ -686,7 +703,7 @@
     if (!plow.active) return;
     plow.x += plow.speed * dt;
     const bladeX = plow.x + 44;
-    const groundY = dockTop + dockH - 2;
+    const groundY = dockTop + dockFlatBottom;
 
     // Continuously clear dock & bottom snow columns up to bladeX
     if (bladeX >= dockLeft) {
@@ -954,7 +971,9 @@
       if (b.vy > 0 && tryStackBall(b)) continue;
 
       const onDock = isOverDockSurface(b.x, b.y + b.r);
-      const floorY = onDock ? dockTop + dockH - 2 : bgH;
+      const floorY = onDock
+        ? dockTop + dockFlatBottom + getDockCornerDrop(Math.max(0, Math.min(dockW, b.x - dockLeft)))
+        : bgH;
       const surfY = getSnowSurfaceY(b.x, b.y + b.r);
       const maxY = Math.min(surfY - b.r, floorY - b.r);
       if (b.y >= maxY) {
@@ -1043,7 +1062,7 @@
   function drawSnowplow(timeSec) {
     if (!plow.active) return;
     const x = plow.x;
-    const groundY = dockTop + dockH - 2;
+    const groundY = dockTop + dockFlatBottom;
 
     bgCtx.save();
     bgCtx.translate(x, groundY);
@@ -1163,37 +1182,41 @@
 
     dockCtx.save();
     dockCtx.beginPath();
-    const bottomY = dockH - 2;
-    const cornerPad = 14;
-    const getTaperedH = (i) => {
-      const x = i * STEP;
+
+    const getTopY = (i) => {
+      const x = Math.min(dockW, i * STEP);
       const dEdge = Math.min(x, dockW - x);
-      const t = Math.min(1, Math.max(0, dEdge / cornerPad));
+      const t = Math.min(1, Math.max(0, dEdge / 12));
       const smooth = t * (2 - t);
-      return heights[i] * (0.25 + 0.75 * smooth);
+      const h = heights[i] * (0.2 + 0.8 * smooth);
+      return dockFlatBottom + getDockCornerDrop(x) - h;
     };
 
-    // Rounded left edge hugging the chat box's rounded corner
-    dockCtx.moveTo(4, bottomY);
-    dockCtx.quadraticCurveTo(0, bottomY, 0, bottomY - Math.min(6, getTaperedH(0)));
-    dockCtx.lineTo(0, bottomY - getTaperedH(0));
+    // Start at bottom-left curved corner, trace top snow curve, then trace bottom along chat box's rounded top edge
+    dockCtx.moveTo(0, dockFlatBottom + dockCornerR);
+    dockCtx.lineTo(0, getTopY(0));
 
     for (let i = 0; i < cols - 1; i++) {
       const x0 = i * STEP;
-      const y0 = bottomY - getTaperedH(i);
-      const x1 = (i + 1) * STEP;
-      const y1 = bottomY - getTaperedH(i + 1);
+      const y0 = getTopY(i);
+      const x1 = Math.min(dockW, (i + 1) * STEP);
+      const y1 = getTopY(i + 1);
       dockCtx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
     }
 
     const lastX = Math.min(dockW, (cols - 1) * STEP);
-    const lastY = bottomY - getTaperedH(cols - 1);
+    const lastY = getTopY(cols - 1);
     dockCtx.lineTo(lastX, lastY);
     dockCtx.lineTo(dockW, lastY);
-    dockCtx.quadraticCurveTo(dockW, bottomY, dockW - 4, bottomY);
+
+    // Trace the chat box's rounded top-right corner, flat top, and rounded top-left corner
+    dockCtx.lineTo(dockW, dockFlatBottom + dockCornerR);
+    dockCtx.arcTo(dockW, dockFlatBottom, dockW - dockCornerR, dockFlatBottom, dockCornerR);
+    dockCtx.lineTo(dockCornerR, dockFlatBottom);
+    dockCtx.arcTo(0, dockFlatBottom, 0, dockFlatBottom + dockCornerR, dockCornerR);
     dockCtx.closePath();
 
-    const grad = dockCtx.createLinearGradient(0, bottomY - 60, 0, bottomY);
+    const grad = dockCtx.createLinearGradient(0, dockFlatBottom - 60, 0, dockFlatBottom + dockCornerR);
     grad.addColorStop(0, "#f4f4f2");
     grad.addColorStop(0.6, "#e6e7e9");
     grad.addColorStop(1, "#d0d3d8");

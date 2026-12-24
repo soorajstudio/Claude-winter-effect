@@ -1570,6 +1570,35 @@
 
   const ghosts = [];
 
+  function findSnowiestSpot(preferBottom) {
+    let bestDockX = dockLeft + dockW * 0.5;
+    let bestDockH = 0;
+    for (let i = 2; i < cols - 2; i++) {
+      if (heights[i] > bestDockH) {
+        bestDockH = heights[i];
+        bestDockX = dockLeft + i * STEP;
+      }
+    }
+
+    let bestBotX = bgW * 0.5;
+    let bestBotH = 0;
+    for (let i = 4; i < bottomCols - 4; i++) {
+      if (bottomHeights[i] > bestBotH) {
+        bestBotH = bottomHeights[i];
+        bestBotX = i * STEP;
+      }
+    }
+
+    if (preferBottom) {
+      if (bestBotH >= 2.2) return { onBottom: true, x: bestBotX, h: bestBotH };
+      if (bestDockH >= 2.2) return { onBottom: false, x: bestDockX, h: bestDockH };
+    } else {
+      if (bestDockH >= 2.2) return { onBottom: false, x: bestDockX, h: bestDockH };
+      if (bestBotH >= 2.2) return { onBottom: true, x: bestBotX, h: bestBotH };
+    }
+    return { onBottom: preferBottom, x: preferBottom ? bestBotX : bestDockX, h: Math.max(bestDockH, bestBotH) };
+  }
+
   function spawnGhostBuilder() {
     const onBottom = Math.random() < 0.38;
     const targetX = onBottom
@@ -1585,14 +1614,15 @@
       onBottom,
       tiers,
       rBase,
+      stage: "base", // "base" -> "mid" -> "top"
       phase: "fly_in",
       t: 0,
       alpha: 0,
       dir: -1,
-      rollStartX: Math.max(
-        onBottom ? 35 : dockLeft + 24,
-        targetX - 42
-      ),
+      rollFloorBottom: onBottom,
+      rollGoalX: targetX,
+      activeBall: null,
+      targetR: rBase,
       baseBall: null,
       midBall: null
     });
@@ -1606,176 +1636,183 @@
       if (plow.active && g.phase !== "leave") {
         g.phase = "leave";
         g.t = 0;
-        if (g.baseBall) g.baseBall.grabbed = false;
+        if (g.activeBall) {
+          g.activeBall.grabbed = false;
+          g.activeBall.ghostHeld = false;
+        }
       }
 
-      const surfY = g.onBottom
+      const homeSurfY = g.onBottom
         ? getBottomSnowSurfaceY(g.targetX)
         : getSnowSurfaceY(g.targetX, dockTop + dockFlatBottom);
 
       if (g.phase === "fly_in") {
         const dur = 0.45;
         const p = Math.min(1, g.t / dur);
-        const destX = g.rollStartX;
-        const destY = surfY - 22;
         g.alpha = Math.min(0.92, p * 2.4);
-        g.dir = destX >= g.x ? 1 : -1;
-        g.x += (destX - g.x) * Math.min(1, dt * 7);
-        g.y += (destY - g.y) * Math.min(1, dt * 7);
+        g.dir = g.targetX >= g.x ? 1 : -1;
+        g.x += (g.targetX - g.x) * Math.min(1, dt * 7);
+        g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 7);
         if (p >= 1) {
-          g.phase = "roll_base";
-          g.t = 0;
-          g.baseBall = createBall(g.rollStartX, surfY - 8, 8);
-          g.baseBall.grabbed = true;
-          g.baseBall.ghostHeld = true;
-          emitSparks(g.rollStartX, surfY, 0, -25, 4);
-        }
-      } else if (g.phase === "roll_base") {
-        const dur = 0.55;
-        const p = Math.min(1, g.t / dur);
-        const curX = g.rollStartX + (g.targetX - g.rollStartX) * p;
-        const curSurfY = g.onBottom
-          ? getBottomSnowSurfaceY(curX)
-          : getSnowSurfaceY(curX, dockTop + dockFlatBottom);
-        const curR = 8 + (g.rBase - 8) * p;
-        g.dir = g.targetX >= g.rollStartX ? 1 : -1;
-        g.x = curX - g.dir * 14;
-        g.y = curSurfY - curR - 14;
-        if (g.baseBall) {
-          g.baseBall.r = curR;
-          g.baseBall.x = curX;
-          g.baseBall.y = curSurfY - curR;
-        }
-        if (Math.random() < 0.4) emitSparks(curX, curSurfY, -g.dir * 30, -15, 2);
-        if (p >= 1) {
-          if (g.baseBall) {
-            g.baseBall.grabbed = false;
-            g.baseBall.ghostHeld = false;
-          }
-          g.phase = g.tiers === 3 ? "roll_mid" : "roll_top";
-          g.t = 0;
-          const rNext = g.tiers === 3 ? g.rBase * 0.74 : g.rBase * 0.54;
-          const startX = g.rollStartX;
-          const sY = g.onBottom
-            ? getBottomSnowSurfaceY(startX)
-            : getSnowSurfaceY(startX, dockTop + dockFlatBottom);
-          const nextBall = createBall(startX, sY - 6, 6);
-          nextBall.grabbed = true;
-          nextBall.ghostHeld = true;
-          nextBall._targetR = rNext;
-          if (g.tiers === 3) g.midBall = nextBall;
-          else g.topBall = nextBall;
-        }
-      } else if (g.phase === "roll_mid") {
-        const dur = 0.45;
-        const p = Math.min(1, g.t / dur);
-        const m = g.midBall;
-        const rollEndX = g.targetX - 18;
-        const curX = g.rollStartX + (rollEndX - g.rollStartX) * p;
-        const curSurfY = g.onBottom
-          ? getBottomSnowSurfaceY(curX)
-          : getSnowSurfaceY(curX, dockTop + dockFlatBottom);
-        const curR = 6 + ((m ? m._targetR : g.rBase * 0.74) - 6) * p;
-        g.dir = 1;
-        g.x = curX - 12;
-        g.y = curSurfY - curR - 14;
-        if (m) {
-          m.r = curR;
-          m.x = curX;
-          m.y = curSurfY - curR;
-        }
-        if (Math.random() < 0.35) emitSparks(curX, curSurfY, -25, -12, 2);
-        if (p >= 1) {
-          g.phase = "carry_mid";
+          g.phase = "wait_snow";
           g.t = 0;
         }
-      } else if (g.phase === "carry_mid") {
-        const dur = 0.35;
-        const p = Math.min(1, g.t / dur);
-        const base = g.baseBall;
-        const m = g.midBall;
-        if (!base || balls.indexOf(base) === -1) {
-          if (m) m.grabbed = false;
-          g.phase = "leave";
+      } else if (g.phase === "wait_snow") {
+        // Hover at home position until there is snow on the floor to roll
+        g.x += (g.targetX - g.x) * Math.min(1, dt * 5);
+        g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 5);
+        const spot = findSnowiestSpot(g.onBottom);
+        if (spot.h >= 2.2) {
+          g.rollFloorBottom = spot.onBottom;
+          g.rollGoalX = spot.x;
+          g.targetR =
+            g.stage === "base"
+              ? g.rBase
+              : g.stage === "mid"
+                ? g.rBase * 0.74
+                : g.rBase * 0.54;
+          g.phase = "seek_snow";
           g.t = 0;
-        } else if (m) {
-          const destX = base.x;
-          const destY = base.y - (base.r * 0.72 + m.r * 0.72);
-          m.x += (destX - m.x) * Math.min(1, dt * 14);
-          m.y += (destY - m.y - Math.sin(p * Math.PI) * 16) * Math.min(1, dt * 14);
-          g.x = m.x - 10;
-          g.y = m.y - 16;
-          if (p >= 1) {
-            m.grabbed = false;
-            m.ghostHeld = false;
-            m.x = destX;
-            m.y = destY;
-            m.stackBelow = base;
-            base.stackAbove = m;
-            emitSparks(m.x, m.y, 0, -35, 6);
-            g.phase = "roll_top";
-            g.t = 0;
-            const sY = g.onBottom
-              ? getBottomSnowSurfaceY(g.rollStartX)
-              : getSnowSurfaceY(g.rollStartX, dockTop + dockFlatBottom);
-            const topBall = createBall(g.rollStartX, sY - 5, 5);
-            topBall.grabbed = true;
-            topBall.ghostHeld = true;
-            topBall._targetR = g.rBase * 0.54;
-            g.topBall = topBall;
+        }
+      } else if (g.phase === "seek_snow") {
+        // Fly over to the snowy area on the floor before starting to roll
+        const spotSurfY = g.rollFloorBottom
+          ? getBottomSnowSurfaceY(g.rollGoalX)
+          : getSnowSurfaceY(g.rollGoalX, dockTop + dockFlatBottom);
+        const dx = g.rollGoalX - g.x;
+        const dy = spotSurfY - 18 - g.y;
+        g.dir = dx >= 0 ? 1 : -1;
+        const move = Math.min(1, dt * 6);
+        g.x += dx * move;
+        g.y += dy * move;
+        if (Math.hypot(dx, dy) < 16) {
+          const b = createBall(g.rollGoalX, spotSurfY - 5.5, 5.5);
+          b.grabbed = true;
+          b.ghostHeld = true;
+          g.activeBall = b;
+          g.phase = "roll_snow";
+          g.t = 0;
+          emitSparks(g.rollGoalX, spotSurfY, 0, -22, 4);
+        }
+      } else if (g.phase === "roll_snow") {
+        const b = g.activeBall;
+        if (!b || balls.indexOf(b) === -1) {
+          g.phase = "wait_snow";
+          g.t = 0;
+          continue;
+        }
+
+        // Roll across the snowy floor, steering toward snowiest areas until targetR is reached
+        const minX = g.rollFloorBottom ? 24 : dockLeft + 18;
+        const maxX = g.rollFloorBottom ? bgW - 24 : dockLeft + dockW - 18;
+        if (Math.abs(g.rollGoalX - b.x) < 12) {
+          const spot = findSnowiestSpot(g.rollFloorBottom);
+          if (spot.h >= 2.0) {
+            g.rollFloorBottom = spot.onBottom;
+            g.rollGoalX = Math.max(minX, Math.min(maxX, spot.x + (Math.random() - 0.5) * 40));
+          } else {
+            // Wait gently if snow ran out everywhere; keep ball safely on the floor
+            g.rollGoalX = b.x;
           }
         }
-      } else if (g.phase === "roll_top") {
-        const dur = 0.45;
-        const p = Math.min(1, g.t / dur);
-        const top = g.topBall;
-        const rollEndX = g.targetX - 14;
-        const curX = g.rollStartX + (rollEndX - g.rollStartX) * p;
-        const curSurfY = g.onBottom
-          ? getBottomSnowSurfaceY(curX)
-          : getSnowSurfaceY(curX, dockTop + dockFlatBottom);
-        const curR = 5 + ((top ? top._targetR : g.rBase * 0.54) - 5) * p;
-        g.dir = 1;
-        g.x = curX - 12;
-        g.y = curSurfY - curR - 14;
-        if (top) {
-          top.r = curR;
-          top.x = curX;
-          top.y = curSurfY - curR;
+
+        const dir = Math.sign(g.rollGoalX - b.x);
+        const speed = 135;
+        const prevX = b.x;
+        if (Math.abs(g.rollGoalX - b.x) >= 2) {
+          b.x = Math.max(minX, Math.min(maxX, b.x + dir * speed * dt));
+          g.dir = dir;
         }
-        if (Math.random() < 0.35) emitSparks(curX, curSurfY, -25, -12, 2);
-        if (p >= 1) {
-          g.phase = "carry_top";
+        const curSurfY = g.rollFloorBottom
+          ? getBottomSnowSurfaceY(b.x)
+          : getSnowSurfaceY(b.x, dockTop + dockFlatBottom);
+        b.y = curSurfY - b.r;
+        const dist = Math.abs(b.x - prevX);
+        if (dist > 0.2) {
+          rollAndGrowBall(b, dist, g.dir);
+          b.y =
+            (g.rollFloorBottom
+              ? getBottomSnowSurfaceY(b.x)
+              : getSnowSurfaceY(b.x, dockTop + dockFlatBottom)) - b.r;
+        }
+
+        g.x = b.x - g.dir * 14;
+        g.y = b.y - 14;
+
+        if (b.r >= g.targetR) {
+          g.phase = "carry_home";
           g.t = 0;
         }
-      } else if (g.phase === "carry_top") {
-        const dur = 0.35;
-        const p = Math.min(1, g.t / dur);
-        const parent = g.midBall && balls.indexOf(g.midBall) !== -1 ? g.midBall : g.baseBall;
-        const top = g.topBall;
-        if (!parent || balls.indexOf(parent) === -1) {
-          if (top) top.grabbed = false;
-          g.phase = "leave";
+      } else if (g.phase === "carry_home") {
+        const b = g.activeBall;
+        if (!b || balls.indexOf(b) === -1) {
+          g.phase = "wait_snow";
           g.t = 0;
-        } else if (top) {
-          const destX = parent.x;
-          const destY = parent.y - (parent.r * 0.72 + top.r * 0.72);
-          top.x += (destX - top.x) * Math.min(1, dt * 14);
-          top.y += (destY - top.y - Math.sin(p * Math.PI) * 16) * Math.min(1, dt * 14);
-          g.x = top.x + 10;
-          g.y = top.y - 16;
-          if (p >= 1) {
-            top.grabbed = false;
-            top.ghostHeld = false;
-            top.x = destX;
-            top.y = destY;
-            top.stackBelow = parent;
-            parent.stackAbove = top;
-            emitSparks(top.x, top.y, 0, -40, 8, 1.1);
+          continue;
+        }
+
+        let destX = g.targetX;
+        let destY = homeSurfY - b.r;
+        let parent = null;
+
+        if (g.stage === "mid" || g.stage === "top") {
+          parent =
+            g.stage === "top" && g.midBall && balls.indexOf(g.midBall) !== -1
+              ? g.midBall
+              : g.baseBall;
+          if (!parent || balls.indexOf(parent) === -1) {
+            b.grabbed = false;
+            b.ghostHeld = false;
             g.phase = "leave";
             g.t = 0;
+            continue;
+          }
+          destX = parent.x;
+          destY = parent.y - (parent.r * 0.72 + b.r * 0.72);
+        }
+
+        const dx = destX - b.x;
+        const dy = destY - b.y;
+        const dist = Math.hypot(dx, dy);
+        const carrySpeed = 240;
+        if (dist > 4) {
+          const step = Math.min(dist, carrySpeed * dt);
+          b.x += (dx / dist) * step;
+          b.y += (dy / dist) * step;
+          g.dir = dx >= 0 ? 1 : -1;
+        } else {
+          b.x = destX;
+          b.y = destY;
+          b.grabbed = false;
+          b.ghostHeld = false;
+
+          if (g.stage === "base") {
+            g.baseBall = b;
+            g.activeBall = null;
+            g.stage = g.tiers === 3 ? "mid" : "top";
+            g.phase = "wait_snow";
+            g.t = 0;
+            emitSparks(b.x, b.y + b.r, 0, -30, 5);
+          } else {
+            b.stackBelow = parent;
+            parent.stackAbove = b;
+            if (g.stage === "mid") {
+              g.midBall = b;
+              g.activeBall = null;
+              g.stage = "top";
+              g.phase = "wait_snow";
+              g.t = 0;
+              emitSparks(b.x, b.y, 0, -35, 6);
+            } else {
+              g.activeBall = null;
+              emitSparks(b.x, b.y, 0, -40, 8, 1.1);
+              g.phase = "leave";
+              g.t = 0;
+            }
           }
         }
+        g.x = b.x - g.dir * 12;
+        g.y = b.y - 16;
       } else if (g.phase === "leave") {
         const dur = 0.7;
         const p = Math.min(1, g.t / dur);

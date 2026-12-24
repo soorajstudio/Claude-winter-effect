@@ -1965,15 +1965,25 @@
 
   function pickFreeTargetX(onBottom) {
     const minX = onBottom ? 75 : dockLeft + 44;
-    const maxX = onBottom ? Math.max(120, bgW - 75) : Math.max(dockLeft + 88, dockLeft + dockW - 44);
+    const maxX = onBottom
+      ? Math.max(120, bgW - 75)
+      : Math.max(dockLeft + 88, dockLeft + dockW - 44);
     let bestX = minX + Math.random() * Math.max(40, maxX - minX);
     let bestDist = -1;
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 16; attempt++) {
       const cand = minX + Math.random() * Math.max(40, maxX - minX);
       let nearest = 9999;
       for (const other of ghosts) {
         if (other.onBottom === onBottom) {
           nearest = Math.min(nearest, Math.abs(other.targetX - cand));
+        }
+      }
+      // Also avoid already-built snowmen so ghosts never build on top of or destroy existing snowmen
+      for (const b of balls) {
+        if (!b.stackBelow && !b.stackAbove) continue;
+        const bOnBottom = !isOverDockSurface(b.x, b.y + b.r);
+        if (bOnBottom === onBottom) {
+          nearest = Math.min(nearest, Math.abs(b.x - cand));
         }
       }
       if (nearest > bestDist) {
@@ -2238,7 +2248,15 @@
           const other = balls[k];
           if (other === b) continue;
           if (Math.hypot(other.x - b.x, other.y - b.y) <= b.r + other.r + 3) {
+            let inUseByGhost = false;
+            for (const og of ghosts) {
+              if (og.baseBall === other || og.midBall === other) {
+                inUseByGhost = true;
+                break;
+              }
+            }
             if (
+              !inUseByGhost &&
               other !== g.baseBall &&
               other !== g.midBall &&
               !other.grabbed &&
@@ -2247,14 +2265,14 @@
               !other.stackAbove &&
               !other._claimedByGhost
             ) {
-              // Merge/absorb the loose snowball to grow bigger!
+              // Merge/absorb the loose snowball on the floor to grow bigger!
               const combinedArea = Math.PI * b.r * b.r + Math.PI * other.r * other.r;
               b.r = Math.min(34, Math.sqrt(combinedArea / Math.PI));
               b.y = curSurfY - b.r;
               emitSparks(other.x, other.y, 0, -35, 8, 1.1);
               balls.splice(k, 1);
             } else {
-              // Reverse and head in the opposite direction
+              // Never destroy snowmen or in-use balls; reverse and head in the opposite direction
               const awayDir = b.x <= other.x ? -1 : 1;
               g.rollGoalX = Math.max(minX, Math.min(maxX, b.x + awayDir * 95));
               g.dir = awayDir;

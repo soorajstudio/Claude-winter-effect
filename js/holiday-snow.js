@@ -915,6 +915,42 @@
       }
     }
 
+    // 1b. Edge avalanche / spill physics: excess snow at the chat box edges spills off onto the bottom floor
+    const maxEdgeSnow = 6;
+    if (cols > 2 && !plow.active) {
+      if (heights[0] > maxEdgeSnow) {
+        const spill = (heights[0] - maxEdgeSnow) * 0.28;
+        heights[0] -= spill;
+        if (snowClods.length < 220 && spill > 0.15) {
+          snowClods.push({
+            x: dockLeft - 2,
+            y: dockTop + dockFlatBottom + dockCornerR * 0.4 - Math.random() * heights[0],
+            vx: -18 - Math.random() * 32,
+            vy: 15 + Math.random() * 35,
+            r: 2.0 + Math.random() * 2.5,
+            snowAmount: spill * 0.85,
+            shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+          });
+        }
+      }
+      const last = cols - 1;
+      if (heights[last] > maxEdgeSnow) {
+        const spill = (heights[last] - maxEdgeSnow) * 0.28;
+        heights[last] -= spill;
+        if (snowClods.length < 220 && spill > 0.15) {
+          snowClods.push({
+            x: dockLeft + dockW + 2,
+            y: dockTop + dockFlatBottom + dockCornerR * 0.4 - Math.random() * heights[last],
+            vx: 18 + Math.random() * 32,
+            vy: 15 + Math.random() * 35,
+            r: 2.0 + Math.random() * 2.5,
+            snowAmount: spill * 0.85,
+            shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+          });
+        }
+      }
+    }
+
     // 2. Collapse snow clods falling onto the floor
     const gravity = 640;
     for (let i = snowClods.length - 1; i >= 0; i--) {

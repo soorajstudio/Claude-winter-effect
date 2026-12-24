@@ -163,7 +163,7 @@
     plow.active = true;
     plow.phase = "dock";
     plow.dir = 1;
-    plow.x = dockLeft - 110;
+    plow.x = dockLeft + 18;
   }
 
   // Grainy texture pattern
@@ -747,12 +747,12 @@
         }
       }
 
-      // Transition to Phase 2: drive down onto the bottom floor from right to left
-      if (plow.x > dockLeft + dockW + 110) {
+      // Stay strictly on top of the chat box; once the plow reaches the right edge, move to the bottom floor
+      if (plow.x > dockLeft + dockW - 22) {
         for (let i = 0; i < cols; i++) heights[i] = 0;
         plow.phase = "bottom";
         plow.dir = -1;
-        plow.x = bgW + 110;
+        plow.x = bgW + 60;
       }
       return;
     }
@@ -1143,6 +1143,12 @@
     const groundY = plow.phase === "bottom" ? bgH : dockTop + dockFlatBottom;
 
     bgCtx.save();
+    if (plow.phase === "dock") {
+      // Clip to the chat box width so the vehicle never floats in empty air outside the floor
+      bgCtx.beginPath();
+      bgCtx.rect(dockLeft, 0, dockW, bgH);
+      bgCtx.clip();
+    }
     bgCtx.translate(x, groundY);
     if (plow.dir < 0) bgCtx.scale(-1, 1);
 

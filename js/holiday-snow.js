@@ -149,16 +149,20 @@
     }
   }
 
-  // Snowplow vehicle state
+  // Snowplow vehicle state (Phase 1: left-to-right across chat dock; Phase 2: right-to-left along bottom floor)
   const plow = {
     active: false,
+    phase: "dock",
     x: 0,
-    speed: 250
+    dir: 1,
+    speed: 260
   };
 
   function startSnowplow() {
     if (plow.active) return;
     plow.active = true;
+    plow.phase = "dock";
+    plow.dir = 1;
     plow.x = dockLeft - 110;
   }
 
@@ -711,48 +715,76 @@
 
   function updatePlow(dt) {
     if (!plow.active) return;
-    plow.x += plow.speed * dt;
-    const bladeX = plow.x + 44;
-    const groundY = dockTop + dockFlatBottom;
+    plow.x += plow.dir * plow.speed * dt;
+    const bladeX = plow.x + plow.dir * 44;
 
-    // Continuously clear dock & bottom snow columns up to bladeX
-    if (bladeX >= dockLeft) {
-      const targetIdx = Math.min(
-        cols - 1,
-        Math.max(0, Math.floor((bladeX - dockLeft) / STEP))
+    if (plow.phase === "dock") {
+      const groundY = dockTop + dockFlatBottom;
+
+      // Clear dock snowbank left-to-right up to bladeX
+      if (bladeX >= dockLeft) {
+        const targetIdx = Math.min(
+          cols - 1,
+          Math.max(0, Math.floor((bladeX - dockLeft) / STEP))
+        );
+        let hadSnowAtBlade = false;
+        for (let i = 0; i <= targetIdx; i++) {
+          if (heights[i] > 0.25) hadSnowAtBlade = true;
+          heights[i] = 0;
+        }
+        if (hadSnowAtBlade && bladeX <= dockLeft + dockW + 10) {
+          emitSparks(bladeX + 2, groundY - 6, 155, -75, 6, 1.25);
+        }
+      }
+
+      // Clear snowballs & snowmen on/above the dock
+      for (let i = balls.length - 1; i >= 0; i--) {
+        const b = balls[i];
+        if (b.y <= groundY + 35 && b.x <= bladeX + b.r * 0.8) {
+          emitSparks(b.x, b.y, 165, -80, 12, 1.3);
+          detachBall(b);
+          balls.splice(i, 1);
+        }
+      }
+
+      // Transition to Phase 2: drive down onto the bottom floor from right to left
+      if (plow.x > dockLeft + dockW + 110) {
+        for (let i = 0; i < cols; i++) heights[i] = 0;
+        plow.phase = "bottom";
+        plow.dir = -1;
+        plow.x = bgW + 110;
+      }
+      return;
+    }
+
+    // Phase 2 ("bottom"): drive right-to-left along the bottom floor
+    const groundY = bgH;
+    if (bladeX <= bgW) {
+      const targetIdx = Math.max(
+        0,
+        Math.min(bottomCols - 1, Math.floor(bladeX / STEP))
       );
       let hadSnowAtBlade = false;
-      for (let i = 0; i <= targetIdx; i++) {
-        if (heights[i] > 0.25) hadSnowAtBlade = true;
-        heights[i] = 0;
+      for (let i = targetIdx; i < bottomCols; i++) {
+        if (bottomHeights[i] > 0.25) hadSnowAtBlade = true;
+        bottomHeights[i] = 0;
       }
-      if (hadSnowAtBlade && bladeX <= dockLeft + dockW + 10) {
-        emitSparks(bladeX + 2, groundY - 6, 155, -75, 6, 1.25);
+      if (hadSnowAtBlade && bladeX >= -10) {
+        emitSparks(bladeX - 2, groundY - 6, -155, -75, 6, 1.25);
       }
     }
 
-    const bottomTargetIdx = Math.min(
-      bottomCols - 1,
-      Math.max(0, Math.floor((bladeX / Math.max(1, dockLeft + dockW)) * bottomCols))
-    );
-    for (let i = 0; i <= bottomTargetIdx; i++) {
-      if (bottomHeights[i] > 0.25 && Math.random() < 0.25) {
-        emitSparks(i * STEP, bgH - bottomHeights[i] * 0.5, 145, -70, 2, 1.2);
-      }
-      bottomHeights[i] = 0;
-    }
-
-    // Clear all snowballs & snowmen swept by the blade
+    // Clear all remaining snowballs & snowmen on the bottom floor
     for (let i = balls.length - 1; i >= 0; i--) {
       const b = balls[i];
-      if (b.x <= bladeX + b.r * 0.8) {
-        emitSparks(b.x, b.y, 165, -80, 12, 1.3);
+      if (b.x >= bladeX - b.r * 0.8) {
+        emitSparks(b.x, b.y, -165, -80, 12, 1.3);
         detachBall(b);
         balls.splice(i, 1);
       }
     }
 
-    if (plow.x > dockLeft + dockW + 130) {
+    if (plow.x < -120) {
       plow.active = false;
       for (let i = 0; i < cols; i++) heights[i] = 0;
       for (let i = 0; i < bottomCols; i++) bottomHeights[i] = 0;
@@ -1108,10 +1140,11 @@
   function drawSnowplow(timeSec) {
     if (!plow.active) return;
     const x = plow.x;
-    const groundY = dockTop + dockFlatBottom;
+    const groundY = plow.phase === "bottom" ? bgH : dockTop + dockFlatBottom;
 
     bgCtx.save();
     bgCtx.translate(x, groundY);
+    if (plow.dir < 0) bgCtx.scale(-1, 1);
 
     const beam = bgCtx.createLinearGradient(34, -18, 125, -4);
     beam.addColorStop(0, "rgba(255, 224, 140, 0.32)");

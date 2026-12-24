@@ -521,7 +521,7 @@
   let pointerVX = 0;
   let pointerVY = 0;
 
-  function isInteractiveUI(target) {
+  function isInsideChatInput(target, pos) {
     if (!target || !target.closest) return false;
     if (
       target.closest(
@@ -530,7 +530,10 @@
     ) {
       return true;
     }
-    if (target.closest('[data-cds="ChatComposerDock"]')) return true;
+    if (target.closest('[data-cds="ChatComposerDock"]')) {
+      // Allow snow interaction on/above the top snowbank border; only block inside the input box itself
+      return pos.y > dockTop + dockFlatBottom + 6;
+    }
     return false;
   }
 
@@ -574,19 +577,21 @@
     const hit = findBallAt(pos.x, pos.y);
     if (hit) {
       e.preventDefault();
+      if (window.getSelection) window.getSelection().removeAllRanges();
       detachBall(hit);
       hit.grabbed = true;
       hit.vx = 0;
       hit.vy = 0;
       grabbedBall = hit;
       scrapingFloor = false;
+      document.body.style.userSelect = "none";
       document.body.style.cursor = "grabbing";
       return;
     }
 
-    if (isInteractiveUI(e.target)) return;
+    if (isInsideChatInput(e.target, pos)) return;
     if (
-      pos.y > dockTop + dockH + 4 &&
+      pos.y > dockTop + dockFlatBottom + 8 &&
       pos.x >= dockLeft &&
       pos.x <= dockLeft + dockW
     ) {
@@ -596,13 +601,16 @@
     if (
       (pos.x >= dockLeft &&
         pos.x <= dockLeft + dockW &&
-        pos.y >= getSnowSurfaceY(pos.x, pos.y) - 26 &&
-        pos.y <= dockTop + dockH + 4) ||
-      pos.y >= getBottomSnowSurfaceY(pos.x) - 26
+        pos.y >= getSnowSurfaceY(pos.x, pos.y) - 28 &&
+        pos.y <= dockTop + dockFlatBottom + 8) ||
+      pos.y >= getBottomSnowSurfaceY(pos.x) - 28
     ) {
+      e.preventDefault();
+      if (window.getSelection) window.getSelection().removeAllRanges();
       scrapingFloor = true;
       scrapeGathered = 0;
       emitSparks(pos.x, getSnowSurfaceY(pos.x, pos.y), 0, -25, 4);
+      document.body.style.userSelect = "none";
       document.body.style.cursor = "grabbing";
     }
   });
@@ -684,6 +692,7 @@
 
   function releaseGrabbed() {
     scrapingFloor = false;
+    document.body.style.userSelect = "";
     if (!grabbedBall) {
       document.body.style.cursor = "";
       return;

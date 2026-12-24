@@ -25,12 +25,19 @@
   let lastTime = performance.now();
   let targetWind = 0;
   let wind = 0;
+  let cursorX = null;
+  let cursorY = null;
 
   window.addEventListener(
     "mousemove",
     (e) => {
       const nx = e.clientX / Math.max(1, window.innerWidth);
       targetWind = (nx - 0.5) * 16;
+      const rect = bgCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        cursorX = ((e.clientX - rect.left) / rect.width) * bgW;
+        cursorY = ((e.clientY - rect.top) / rect.height) * bgH;
+      }
     },
     { passive: true }
   );
@@ -839,6 +846,23 @@
 
     // 5. Ball-to-ball push & bigger-destroys-smaller collisions
     resolveBallCollisions(grabbedBall, pointerVX, pointerVY);
+
+    // 6. Smooth cursor-tracking parallax for snowman eyes & nose
+    for (const b of balls) {
+      if (b.lookX === undefined) b.lookX = b.lookDir || 0.35;
+      if (b.lookY === undefined) b.lookY = 0;
+      const tx =
+        cursorX !== null
+          ? Math.max(-1, Math.min(1, (cursorX - b.x) / 160))
+          : b.lookDir || 0.35;
+      const ty =
+        cursorY !== null
+          ? Math.max(-1, Math.min(1, (cursorY - b.y) / 160))
+          : 0;
+      const ease = Math.min(1, dt * 12);
+      b.lookX += (tx - b.lookX) * ease;
+      b.lookY += (ty - b.lookY) * ease;
+    }
   }
 
   function drawAurora(timeSec) {
@@ -1063,24 +1087,28 @@
     }
 
     if (isSnowman && isTop) {
+      const lx = b.lookX !== undefined ? b.lookX : (b.lookDir || 0.35);
+      const ly = b.lookY !== undefined ? b.lookY : 0;
+
       bgCtx.fillStyle = "#202226";
-      const eyeY = b.y - b.r * 0.18;
+      const eyeY = b.y - b.r * 0.18 + ly * 1.9 * scale;
       const spread = b.r * 0.34;
       const eyeR = Math.max(1.2, 1.5 * scale);
       bgCtx.beginPath();
-      bgCtx.arc(b.x - spread + b.lookDir * scale, eyeY, eyeR, 0, Math.PI * 2);
-      bgCtx.arc(b.x + spread + b.lookDir * scale, eyeY, eyeR, 0, Math.PI * 2);
+      bgCtx.arc(b.x - spread + lx * 2.6 * scale, eyeY, eyeR, 0, Math.PI * 2);
+      bgCtx.arc(b.x + spread + lx * 2.6 * scale, eyeY, eyeR, 0, Math.PI * 2);
       bgCtx.fill();
 
       bgCtx.fillStyle = "#e8702a";
-      const dir = b.lookDir >= 0 ? 1 : -1;
+      const noseBaseX = b.x + lx * 2.4 * scale;
+      const noseBaseY = b.y + b.r * 0.04 + ly * 1.6 * scale;
+      const tipDirX = Math.abs(lx) < 0.08 ? 0.35 : lx;
+      const tipX = noseBaseX + tipDirX * 6.5 * scale;
+      const tipY = noseBaseY + (0.08 + ly * 0.22) * b.r;
       bgCtx.beginPath();
-      bgCtx.moveTo(b.x + b.lookDir * scale, b.y + b.r * 0.02);
-      bgCtx.lineTo(
-        b.x + b.lookDir * scale + dir * 6.0 * scale,
-        b.y + b.r * 0.15
-      );
-      bgCtx.lineTo(b.x + b.lookDir * scale, b.y + b.r * 0.28);
+      bgCtx.moveTo(noseBaseX, noseBaseY - b.r * 0.08);
+      bgCtx.lineTo(tipX, tipY);
+      bgCtx.lineTo(noseBaseX, noseBaseY + b.r * 0.14);
       bgCtx.closePath();
       bgCtx.fill();
     }

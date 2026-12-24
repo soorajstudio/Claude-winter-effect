@@ -9,6 +9,7 @@
   );
   const auroraBtn = document.getElementById("btn-aurora");
   const snowplowBtn = document.getElementById("btn-snowplow");
+  const ghostBtn = document.querySelector('[data-action="incognito"]');
 
   if (!bgCanvas || !dockCanvas) return;
 
@@ -1435,6 +1436,57 @@
 
   if (snowplowBtn) {
     snowplowBtn.addEventListener("click", startSnowplow);
+  }
+
+  function spawnSnowmanAt(x, onBottom, tiers) {
+    const rBase = 17 + Math.random() * 5;
+    const rMid = rBase * 0.74;
+    const rTop = rBase * 0.54;
+    const surfY = onBottom
+      ? getBottomSnowSurfaceY(x)
+      : getSnowSurfaceY(x, dockTop + dockFlatBottom);
+    const startY = surfY - rBase - 24;
+
+    const base = createBall(x, startY, rBase);
+    if (tiers === 2) {
+      const top = createBall(x, startY - (rBase * 0.72 + rTop * 0.72), rTop);
+      top.stackBelow = base;
+      base.stackAbove = top;
+    } else {
+      const mid = createBall(x, startY - (rBase * 0.72 + rMid * 0.72), rMid);
+      mid.stackBelow = base;
+      base.stackAbove = mid;
+      const top = createBall(
+        x,
+        mid.y - (rMid * 0.72 + rTop * 0.72),
+        rTop
+      );
+      top.stackBelow = mid;
+      mid.stackAbove = top;
+    }
+    emitSparks(x, surfY - 6, 0, -45, 8, 1.1);
+  }
+
+  if (ghostBtn) {
+    ghostBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (!snowEnabled) {
+        snowEnabled = true;
+        if (toggleBtn) {
+          toggleBtn.setAttribute("aria-label", "Turn snow off");
+          toggleBtn.setAttribute("aria-pressed", "true");
+        }
+      }
+      const count = 1 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < count; i++) {
+        const onBottom = Math.random() < 0.35;
+        const x = onBottom
+          ? 70 + Math.random() * Math.max(120, bgW - 140)
+          : dockLeft + 36 + Math.random() * Math.max(80, dockW - 72);
+        const tiers = Math.random() > 0.45 ? 3 : 2;
+        spawnSnowmanAt(x, onBottom, tiers);
+      }
+    });
   }
 
   buildGrainPattern();

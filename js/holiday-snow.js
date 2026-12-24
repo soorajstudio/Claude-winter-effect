@@ -1888,22 +1888,36 @@
 
   const ghosts = [];
 
-  function findSnowiestSpot(preferBottom) {
+  function isNearOtherGhost(x, onBottom, self) {
+    for (const other of ghosts) {
+      if (other === self || other.phase === "leave") continue;
+      if (other.rollFloorBottom === onBottom && Math.abs(other.rollGoalX - x) < 42) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findSnowiestSpot(preferBottom, self) {
     let bestDockX = dockLeft + dockW * 0.5;
     let bestDockH = 0;
     for (let i = 2; i < cols - 2; i++) {
-      if (heights[i] > bestDockH) {
+      const cx = dockLeft + i * STEP;
+      const score = heights[i] - (isNearOtherGhost(cx, false, self) ? heights[i] * 0.65 : 0);
+      if (heights[i] >= 2.2 && score > bestDockH) {
         bestDockH = heights[i];
-        bestDockX = dockLeft + i * STEP;
+        bestDockX = cx;
       }
     }
 
     let bestBotX = bgW * 0.5;
     let bestBotH = 0;
     for (let i = 4; i < bottomCols - 4; i++) {
-      if (bottomHeights[i] > bestBotH) {
+      const cx = i * STEP;
+      const score = bottomHeights[i] - (isNearOtherGhost(cx, true, self) ? bottomHeights[i] * 0.65 : 0);
+      if (bottomHeights[i] >= 2.2 && score > bestBotH) {
         bestBotH = bottomHeights[i];
-        bestBotX = i * STEP;
+        bestBotX = cx;
       }
     }
 
@@ -1917,28 +1931,48 @@
     return { onBottom: preferBottom, x: preferBottom ? bestBotX : bestDockX, h: Math.max(bestDockH, bestBotH) };
   }
 
+  function pickFreeTargetX(onBottom) {
+    const minX = onBottom ? 75 : dockLeft + 44;
+    const maxX = onBottom ? Math.max(120, bgW - 75) : Math.max(dockLeft + 88, dockLeft + dockW - 44);
+    let bestX = minX + Math.random() * Math.max(40, maxX - minX);
+    let bestDist = -1;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const cand = minX + Math.random() * Math.max(40, maxX - minX);
+      let nearest = 9999;
+      for (const other of ghosts) {
+        if (other.onBottom === onBottom) {
+          nearest = Math.min(nearest, Math.abs(other.targetX - cand));
+        }
+      }
+      if (nearest > bestDist) {
+        bestDist = nearest;
+        bestX = cand;
+      }
+    }
+    return bestX;
+  }
+
   function spawnGhostBuilder() {
     const onBottom = Math.random() < 0.38;
-    const targetX = onBottom
-      ? 75 + Math.random() * Math.max(120, bgW - 150)
-      : dockLeft + 44 + Math.random() * Math.max(80, dockW - 88);
+    const targetX = pickFreeTargetX(onBottom);
     const tiers = Math.random() > 0.35 ? 3 : 2;
     const rBase = 17 + Math.random() * 4;
+    const spot = findSnowiestSpot(onBottom, null);
 
     ghosts.push({
-      x: bgW - 45 + (Math.random() - 0.5) * 30,
-      y: 34 + Math.random() * 22,
+      x: bgW - 45 + (Math.random() - 0.5) * 40,
+      y: 34 + Math.random() * 24,
       targetX,
       onBottom,
       tiers,
       rBase,
-      stage: "base", // "base" -> "mid" -> "top"
-      phase: "fly_in",
+      stage: "base",
+      phase: spot.h >= 2.2 ? "seek_snow" : "fly_in",
       t: 0,
       alpha: 0,
       dir: -1,
-      rollFloorBottom: onBottom,
-      rollGoalX: targetX,
+      rollFloorBottom: spot.h >= 2.2 ? spot.onBottom : onBottom,
+      rollGoalX: spot.h >= 2.2 ? spot.x : targetX,
       activeBall: null,
       targetR: rBase,
       baseBall: null,
@@ -1979,7 +2013,7 @@
         // Hover at home position until there is snow on the floor to roll
         g.x += (g.targetX - g.x) * Math.min(1, dt * 5);
         g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 5);
-        const spot = findSnowiestSpot(g.onBottom);
+        const spot = findSnowiestSpot(g.onBottom, g);
         if (spot.h >= 2.2) {
           g.rollFloorBottom = spot.onBottom;
           g.rollGoalX = spot.x;
@@ -1993,7 +2027,8 @@
           g.t = 0;
         }
       } else if (g.phase === "seek_snow") {
-        // Fly over to the snowy area on the floor before starting to roll
+        // Fly directly over to the snowy area on the floor before starting to roll
+        g.alpha = Math.min(0.92, g.alpha + dt * 3);
         const spotSurfY = g.rollFloorBottom
           ? getBottomSnowSurfaceY(g.rollGoalX)
           : getSnowSurfaceY(g.rollGoalX, dockTop + dockFlatBottom);
@@ -2003,7 +2038,7 @@
         const move = Math.min(1, dt * 6);
         g.x += dx * move;
         g.y += dy * move;
-        if (Math.hypot(dx, dy) < 16) {
+        if (Math.hypot(dx, dy) < 18) {
           const b = createBall(g.rollGoalX, spotSurfY - 5.5, 5.5);
           b.grabbed = true;
           b.ghostHeld = true;
@@ -2024,12 +2059,11 @@
         const minX = g.rollFloorBottom ? 24 : dockLeft + 18;
         const maxX = g.rollFloorBottom ? bgW - 24 : dockLeft + dockW - 18;
         if (Math.abs(g.rollGoalX - b.x) < 12) {
-          const spot = findSnowiestSpot(g.rollFloorBottom);
+          const spot = findSnowiestSpot(g.rollFloorBottom, g);
           if (spot.h >= 2.0) {
             g.rollFloorBottom = spot.onBottom;
             g.rollGoalX = Math.max(minX, Math.min(maxX, spot.x + (Math.random() - 0.5) * 40));
           } else {
-            // Wait gently if snow ran out everywhere; keep ball safely on the floor
             g.rollGoalX = b.x;
           }
         }
@@ -2139,6 +2173,38 @@
         g.alpha = Math.max(0, 0.92 * (1 - p));
         if (p >= 1) {
           ghosts.splice(i, 1);
+        }
+      }
+    }
+
+    // Separate overlapping ghosts: if two ghosts bump into each other, split toward opposite sides
+    const minGhostDist = 34;
+    for (let i = 0; i < ghosts.length; i++) {
+      const a = ghosts[i];
+      if (a.phase === "leave") continue;
+      for (let j = i + 1; j < ghosts.length; j++) {
+        const b = ghosts[j];
+        if (b.phase === "leave") continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < minGhostDist) {
+          const nx = dist > 0.01 ? dx / dist : (i % 2 === 0 ? 1 : -1);
+          const ny = dist > 0.01 ? dy / dist : 0;
+          const push = (minGhostDist - dist) * 0.5;
+          a.x -= nx * push;
+          a.y -= ny * push * 0.5;
+          b.x += nx * push;
+          b.y += ny * push * 0.5;
+
+          // Steer their roll goals toward opposite sides so they spread out
+          const sideSign = nx >= 0 ? 1 : -1;
+          if (a.phase === "roll_snow" || a.phase === "seek_snow") {
+            a.rollGoalX -= sideSign * 28 * dt;
+          }
+          if (b.phase === "roll_snow" || b.phase === "seek_snow") {
+            b.rollGoalX += sideSign * 28 * dt;
+          }
         }
       }
     }

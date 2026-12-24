@@ -9,6 +9,7 @@
   );
   const auroraBtn = document.getElementById("btn-aurora");
   const snowplowBtn = document.getElementById("btn-snowplow");
+  const treeBtn = document.getElementById("btn-tree");
   const ghostBtn = document.querySelector('[data-action="incognito"]');
 
   if (!bgCanvas || !dockCanvas) return;
@@ -23,6 +24,11 @@
   let snowEnabled = false;
   let auroraEnabled = false;
   let auroraAlpha = 0;
+  let snowAlpha = 0; // fades falling snow in and out
+  const motionQuery = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+  let reduceMotion = !!(motionQuery && motionQuery.matches);
   let lastTime = performance.now();
   let targetWind = 0;
   let wind = 0;
@@ -45,20 +51,32 @@
 
   // Falling snowflakes
   const flakes = [];
-  function initFlakes(w, h) {
-    flakes.length = 0;
+  function flakeCountFor(w, h) {
     const count = Math.min(260, Math.max(130, Math.floor((w * h) / 6500)));
-    for (let i = 0; i < count; i++) {
+    return reduceMotion ? Math.round(count * 0.4) : count;
+  }
+
+  // Match the number of flakes to the canvas size, keeping existing ones in place
+  function syncFlakes(w, h) {
+    const count = flakeCountFor(w, h);
+    if (flakes.length > count) flakes.length = count;
+    for (const f of flakes) {
+      if (f.x > w) f.x = Math.random() * w;
+    }
+    while (flakes.length < count) {
+      // depth 0 = far away (small, soft, slow), 1 = close (large, crisp, fast); most are far
+      const depth = Math.pow(Math.random(), 1.6);
       flakes.push({
         x: Math.random() * w,
         y: Math.random() * h,
-        r: 0.9 + Math.random() * 1.9,
-        vy: 22 + Math.random() * 34,
-        vx: -5 + Math.random() * 10,
+        depth,
+        r: 0.8 + depth * 2.2 + Math.random() * 0.4,
+        vy: 16 + depth * 40 + Math.random() * 8,
+        vx: (-5 + Math.random() * 10) * (0.4 + depth * 0.6),
         phase: Math.random() * Math.PI * 2,
         freq: 0.6 + Math.random() * 1.1,
-        amp: 5 + Math.random() * 12,
-        alpha: 0.3 + Math.random() * 0.6
+        amp: 4 + depth * 13,
+        alpha: 0.28 + depth * 0.55 + Math.random() * 0.12
       });
     }
   }
@@ -77,7 +95,7 @@
     bgCanvas.height = Math.round(bgH * dpr);
     bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     initBottomHeightmap(bgW);
-    if (flakes.length === 0) initFlakes(bgW, bgH);
+    syncFlakes(bgW, bgH);
   }
 
   // Snowbank heightmap on dockCanvas (starts at 0, builds up slowly when winter mode is ON)
@@ -89,11 +107,16 @@
     dockFlatBottom = 146;
   let dockLeft = 0,
     dockTop = 0;
+  // Visible chat box edges in canvas coordinates; the box is a solid obstacle
+  let boxTop = 0,
+    boxBottom = 0;
   let cols = 0;
   let heights = new Float32Array(0);
   // Bottom viewport heightmap on bgCanvas (piles up falling snow along the bottom of the screen)
   let bottomCols = 0;
   let bottomHeights = new Float32Array(0);
+  let dockSnowMax = 0;
+  let bottomSnowMax = 0;
 
   // Snow sparks & plow spray particles
   const sparks = [];
@@ -114,38 +137,46 @@
   }
 
   const snowClods = [];
-  function depositSnowAt(globalX, radiusPx, depthToAdd, targetY) {
-    const onDock =
+  // True when a point is on (or just above) the top of the chat box
+  function isOverDockSurface(globalX, yHint) {
+    return (
+      cols > 0 &&
       globalX >= dockLeft &&
       globalX <= dockLeft + dockW &&
-      (targetY === undefined || targetY <= dockTop + dockH + 10);
+      (yHint === undefined || yHint <= boxTop + dockCornerR + 16)
+    );
+  }
 
-    if (onDock && cols > 0) {
-      const localX = globalX - dockLeft;
-      const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
-      const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
-      const maxH = 72;
+  function pickFloor(globalX, yHint) {
+    return isOverDockSurface(globalX, yHint)
+      ? { arr: heights, len: cols, x: globalX - dockLeft, maxH: 72 }
+      : { arr: bottomHeights, len: bottomCols, x: globalX, maxH: 135 };
+  }
 
-      for (let i = iMin; i <= iMax; i++) {
-        const dist = Math.abs(i * STEP - localX);
-        if (dist >= radiusPx) continue;
-        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-        heights[i] = Math.min(maxH, heights[i] + depthToAdd * weight);
-      }
-      return;
+  function depositSnowAt(globalX, radiusPx, depthToAdd, targetY) {
+    const f = pickFloor(globalX, targetY);
+    const iMin = Math.max(0, Math.floor((f.x - radiusPx) / STEP));
+    const iMax = Math.min(f.len - 1, Math.ceil((f.x + radiusPx) / STEP));
+    for (let i = iMin; i <= iMax; i++) {
+      const dist = Math.abs(i * STEP - f.x);
+      if (dist >= radiusPx) continue;
+      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+      f.arr[i] = Math.min(f.maxH, f.arr[i] + depthToAdd * weight);
     }
+  }
 
-    if (bottomCols > 0) {
-      const iMin = Math.max(0, Math.floor((globalX - radiusPx) / STEP));
-      const iMax = Math.min(bottomCols - 1, Math.ceil((globalX + radiusPx) / STEP));
-      const maxH = 135;
-
-      for (let i = iMin; i <= iMax; i++) {
-        const dist = Math.abs(i * STEP - globalX);
-        if (dist >= radiusPx) continue;
-        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-        bottomHeights[i] = Math.min(maxH, bottomHeights[i] + depthToAdd * weight);
-      }
+  // Deposit an exact amount of snow (area in px^2) so snow is neither created nor lost
+  function depositSnowArea(globalX, radiusPx, area, targetY) {
+    const f = pickFloor(globalX, targetY);
+    let weightSum = 0;
+    const iMin = Math.max(0, Math.floor((f.x - radiusPx) / STEP));
+    const iMax = Math.min(f.len - 1, Math.ceil((f.x + radiusPx) / STEP));
+    for (let i = iMin; i <= iMax; i++) {
+      const dist = Math.abs(i * STEP - f.x);
+      if (dist < radiusPx) weightSum += Math.cos((dist / radiusPx) * Math.PI * 0.5);
+    }
+    if (weightSum > 0) {
+      depositSnowAt(globalX, radiusPx, area / (STEP * weightSum), targetY);
     }
   }
 
@@ -160,19 +191,54 @@
     reversing: false,
     reverseUntilX: 0,
     reverseCount: 0,
-    reverseCooldown: 0
+    reverseCooldown: 0,
+    sweepLeft: 0
   };
+
+  function setButtonBusy(btn, busy) {
+    if (!btn) return;
+    btn.setAttribute("aria-disabled", String(busy));
+    btn.style.opacity = busy ? "0.45" : "";
+    btn.style.cursor = busy ? "default" : "";
+  }
 
   function startSnowplow() {
     if (plow.active) return;
     plow.active = true;
     plow.phase = "dock";
     plow.dir = 1;
-    plow.x = dockLeft + 18;
+    plow.x = dockLeft - 60; // enters from the left edge so the blade clears the whole box
     plow.reversing = false;
     plow.reverseUntilX = 0;
     plow.reverseCount = 0;
     plow.reverseCooldown = 0;
+    plow.sweepLeft = 0;
+    setButtonBusy(snowplowBtn, true);
+    wake();
+  }
+
+  // Snowballs reached by the plow shatter; touching any part of a snowman breaks all of it
+  function plowHitBalls(minX, maxX, aheadX, groundY) {
+    for (const b of [...balls]) {
+      if (balls.indexOf(b) === -1) continue;
+      if (b.x < minX - b.r * 0.7 || b.x > maxX + b.r * 0.7) continue;
+      const onDock = isOverDockSurface(b.x, b.y);
+      if (onDock !== (plow.phase === "dock")) continue;
+      // Skip anything flying above the vehicle
+      if (b.y + b.r < getSnowSurfaceY(b.x, groundY) - 34) continue;
+
+      for (const m of getChainInfo(b).chain) {
+        const area = Math.PI * m.r * m.r;
+        const spills = !plow.reversing && plow.reverseCount < 3;
+        emitSparks(m.x, m.y, plow.dir * 165, -80, 10, 1.3);
+        depositSnowArea(aheadX, 18, area * (spills ? 0.6 : 1), groundY);
+        if (spills) {
+          const count = Math.max(3, Math.min(9, Math.round(m.r * 0.4)));
+          spawnPlowSpillBehind(plow.x, groundY, plow.dir, (area * 0.4) / count, count);
+        }
+        removeBall(m);
+      }
+    }
   }
 
   // Grainy texture pattern
@@ -240,38 +306,58 @@
   }
 
   let greetingOffsetY = 0;
-  function positionDockCanvas() {
-    if (!dockEl) return;
+
+  // The visible chat box is the input's nearest rounded ancestor (the dock wrapper can be wider)
+  function findChatBox() {
     const composer =
       dockEl.querySelector('[data-cds="ChatComposerDock"]') || dockEl;
-    const roundedBox =
-      composer.querySelector('[class*="rounded"]') || composer;
-    const compRect = composer.getBoundingClientRect();
+    let el = document.querySelector('[data-testid="chat-input"]');
+    while (el && el !== dockEl && el !== document.body) {
+      if (parseFloat(getComputedStyle(el).borderTopLeftRadius) > 2) return el;
+      el = el.parentElement;
+    }
+    return composer;
+  }
+
+  function centerGreeting(boxClientTop) {
+    const greetingWrap = document.querySelector('[data-testid="greeting"]');
+    if (!greetingWrap) return;
+    // On narrow screens the greeting sits in a short clipped strip; let it show outside of it
+    let clip = greetingWrap.parentElement;
+    while (clip && clip.tagName !== "MAIN" && clip !== document.body) {
+      if (getComputedStyle(clip).overflowY === "hidden") clip.style.overflow = "visible";
+      clip = clip.parentElement;
+    }
+    const gwRect = greetingWrap.getBoundingClientRect();
+    const naturalCenterY = (gwRect.top + gwRect.bottom) * 0.5 - greetingOffsetY;
+    greetingOffsetY = Math.round(boxClientTop * 0.5 - naturalCenterY);
+    greetingWrap.style.transform = "translateY(" + greetingOffsetY + "px)";
+  }
+
+  function positionDockCanvas() {
+    if (!dockEl) return;
+    const box = findChatBox();
+    const boxRect = box.getBoundingClientRect();
     const bgRect = bgCanvas.getBoundingClientRect();
     const offsetParent = dockCanvas.offsetParent || document.body;
     const parentRect = offsetParent.getBoundingClientRect();
 
-    const parsedR = parseFloat(getComputedStyle(roundedBox).borderTopLeftRadius);
+    const parsedR = parseFloat(getComputedStyle(box).borderTopLeftRadius);
     dockCornerR = Number.isFinite(parsedR) && parsedR > 2 ? Math.min(28, parsedR) : 18;
 
-    const greetingWrap = document.querySelector('[data-testid="greeting"]');
-    if (greetingWrap) {
-      const gwRect = greetingWrap.getBoundingClientRect();
-      const naturalCenterY = (gwRect.top + gwRect.bottom) * 0.5 - greetingOffsetY;
-      const targetCenterY = compRect.top * 0.5;
-      greetingOffsetY = Math.round(targetCenterY - naturalCenterY);
-      greetingWrap.style.transform = "translateY(" + greetingOffsetY + "px)";
-    }
+    centerGreeting(boxRect.top);
 
-    dockW = Math.max(280, Math.round(compRect.width || 656));
+    dockW = Math.max(200, Math.round(boxRect.width || 656));
     dockH = 168;
     dockFlatBottom = dockH - Math.ceil(dockCornerR) - 2;
 
-    dockLeft = compRect.left - bgRect.left;
-    dockTop = compRect.top - bgRect.top - dockFlatBottom;
+    dockLeft = boxRect.left - bgRect.left;
+    boxTop = boxRect.top - bgRect.top;
+    boxBottom = boxTop + Math.max(dockCornerR * 2, boxRect.height);
+    dockTop = boxTop - dockFlatBottom;
 
-    const relLeft = compRect.left - parentRect.left;
-    const relTop = compRect.top - parentRect.top - dockFlatBottom;
+    const relLeft = boxRect.left - parentRect.left;
+    const relTop = boxRect.top - parentRect.top - dockFlatBottom;
 
     dockCanvas.style.width = dockW + "px";
     dockCanvas.style.height = dockH + "px";
@@ -287,12 +373,45 @@
     initHeightmap(dockW);
   }
 
-  function isOverDockSurface(globalX, yHint) {
-    return (
-      globalX >= dockLeft - 8 &&
-      globalX <= dockLeft + dockW + 8 &&
-      (yHint === undefined || yHint <= dockTop + dockH + 14)
-    );
+  // Re-measure everything and carry snowballs, ghosts and the plow along with their floor
+  function layout() {
+    const old = { bgW, bgH, dockLeft, dockW, boxTop };
+    const onDock = new Map();
+    for (const b of balls) {
+      onDock.set(b, isOverDockSurface(b.x, getChainInfo(b).chain[0].y));
+    }
+
+    resizeBg();
+    positionDockCanvas();
+
+    if (old.bgW > 0 && old.dockW > 0) {
+      const mapX = (x, dock) =>
+        dock
+          ? dockLeft + ((x - old.dockLeft) / old.dockW) * dockW
+          : (x / old.bgW) * bgW;
+      for (const b of balls) {
+        if (b.grabbed && !b.ghostHeld) continue;
+        const dock = onDock.get(b);
+        b.x = mapX(b.x, dock);
+        b.y += dock ? boxTop - old.boxTop : bgH - old.bgH;
+      }
+      for (const g of ghosts) {
+        g.targetX = mapX(g.targetX, !g.onBottom);
+        g.rollGoalX = mapX(g.rollGoalX, !g.rollFloorBottom);
+      }
+      for (const t of trees) {
+        if (t === grabbedTree) continue;
+        t.x = mapX(t.x, t.onDock);
+        // No room left below the chat box: move the tree on top of it
+        if (!t.onDock && !isBottomRoomy()) {
+          t.onDock = true;
+          t.x = dockLeft + (t.x / bgW) * dockW;
+        }
+        if (t.onDock) t.x = Math.max(dockLeft + 34, Math.min(dockLeft + dockW - 34, t.x));
+      }
+      if (plow.active) plow.x = mapX(plow.x, plow.phase === "dock");
+    }
+    wake();
   }
 
   function getBottomSnowSurfaceY(globalX) {
@@ -306,73 +425,144 @@
     return bgH - h;
   }
 
-  function getSnowSurfaceY(globalX, yHint) {
-    if (!isOverDockSurface(globalX, yHint)) {
-      return getBottomSnowSurfaceY(globalX);
-    }
-    const localX = Math.max(0, Math.min(dockW, globalX - dockLeft));
-    if (cols === 0) return dockTop + dockFlatBottom;
+  // Snow tapers off toward the rounded ends; shared by drawing and physics so they always agree
+  function dockEdgeTaper(localX) {
+    const t = Math.min(1, Math.max(0, Math.min(localX, dockW - localX) / 12));
+    return 0.2 + 0.8 * t * (2 - t);
+  }
+
+  function getDockSnowDepth(localX) {
+    if (cols === 0) return 0;
     const fIdx = Math.max(0, Math.min(cols - 1, localX / STEP));
     const i0 = Math.floor(fIdx);
     const i1 = Math.min(cols - 1, i0 + 1);
     const frac = fIdx - i0;
-    const h = heights[i0] * (1 - frac) + heights[i1] * frac;
-    return dockTop + dockFlatBottom + getDockCornerDrop(localX) - h;
+    return (heights[i0] * (1 - frac) + heights[i1] * frac) * dockEdgeTaper(localX);
   }
 
-  function consumeSnowAt(globalX, radiusPx, depthToTake, yHint) {
-    const onDock =
-      globalX >= dockLeft &&
-      globalX <= dockLeft + dockW &&
-      (yHint === undefined || yHint <= dockTop + dockH + 14);
-
-    if (onDock && cols > 0) {
-      const localX = globalX - dockLeft;
-      const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
-      const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
-
-      let totalTaken = 0;
-      for (let i = iMin; i <= iMax; i++) {
-        const dist = Math.abs(i * STEP - localX);
-        if (dist >= radiusPx) continue;
-        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-        const avail = Math.max(0, heights[i] - MIN_ROLL_SNOW);
-        const take = Math.min(avail, depthToTake * weight);
-        if (take > 0) {
-          heights[i] -= take;
-          totalTaken += take;
-        }
-      }
-      return totalTaken;
+  function getSnowSurfaceY(globalX, yHint) {
+    if (!isOverDockSurface(globalX, yHint)) {
+      return getBottomSnowSurfaceY(globalX);
     }
+    const localX = globalX - dockLeft;
+    return boxTop + getDockCornerDrop(localX) - getDockSnowDepth(localX);
+  }
 
-    if (bottomCols > 0) {
-      const iMin = Math.max(0, Math.floor((globalX - radiusPx) / STEP));
-      const iMax = Math.min(bottomCols - 1, Math.ceil((globalX + radiusPx) / STEP));
-
-      let totalTaken = 0;
-      for (let i = iMin; i <= iMax; i++) {
-        const dist = Math.abs(i * STEP - globalX);
-        if (dist >= radiusPx) continue;
-        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-        const avail = Math.max(0, bottomHeights[i] - MIN_ROLL_SNOW);
-        const take = Math.min(avail, depthToTake * weight);
-        if (take > 0) {
-          bottomHeights[i] -= take;
-          totalTaken += take;
-        }
-      }
-      return totalTaken;
-    }
-
+  // Horizontal offset into a rounded top corner (negative = left corner, positive = right corner)
+  function cornerOffset(x) {
+    if (x < dockLeft + dockCornerR) return x - (dockLeft + dockCornerR);
+    if (x > dockLeft + dockW - dockCornerR) return x - (dockLeft + dockW - dockCornerR);
     return 0;
   }
 
+  // Ball centre height when resting on a floor
+  function ballRestY(x, r, onDock) {
+    if (!onDock) return getBottomSnowSurfaceY(x) - r;
+    const reach = dockCornerR + r;
+    const off = cornerOffset(x);
+    const centerY = boxTop + dockCornerR - Math.sqrt(Math.max(0, reach * reach - off * off));
+    return centerY - getDockSnowDepth(x - dockLeft);
+  }
+
+  // Push a ball out of the solid chat box, using its previous centre to choose the side
+  function pushOutOfBox(b, oldX, oldY) {
+    const left = dockLeft,
+      right = dockLeft + dockW,
+      c = dockCornerR,
+      reach = c + b.r;
+    const qx = Math.max(left + c, Math.min(right - c, b.x));
+    const qy = Math.max(boxTop + c, Math.min(boxBottom - c, b.y));
+    const dx = b.x - qx,
+      dy = b.y - qy,
+      d = Math.hypot(dx, dy);
+    if (d >= reach) return;
+
+    let nx = 0,
+      ny = 0;
+    if (b.x > left && b.x < right && b.y > boxTop && b.y < boxBottom) {
+      if (oldX <= left) {
+        nx = -1;
+        b.x = left - b.r;
+      } else if (oldX >= right) {
+        nx = 1;
+        b.x = right + b.r;
+      } else if (oldY >= boxBottom) {
+        ny = 1;
+        b.y = boxBottom + b.r;
+      } else {
+        ny = -1;
+        b.y = boxTop - b.r;
+      }
+    } else {
+      nx = dx / d;
+      ny = dy / d;
+      b.x = qx + nx * reach;
+      b.y = qy + ny * reach;
+    }
+
+    // Too big for the gap between the box and the screen edge: rest on top of the gap instead
+    const wallX = Math.max(b.r + 4, Math.min(bgW - b.r - 4, b.x));
+    if (wallX !== b.x) {
+      b.x = wallX;
+      const off = Math.min(reach, Math.abs(cornerOffset(wallX)));
+      b.y = Math.min(b.y, boxTop + c - Math.sqrt(reach * reach - off * off));
+      nx = 0;
+      ny = -1;
+    }
+
+    const vn = b.vx * nx + b.vy * ny;
+    if (vn < 0) {
+      b.vx -= 1.3 * vn * nx;
+      b.vy -= 1.3 * vn * ny;
+    }
+  }
+
+  // Decide which floor a moving ball is on, resolving contact with the chat box
+  function resolveSupport(b, oldX, oldY) {
+    if (
+      b.x >= dockLeft &&
+      b.x <= dockLeft + dockW &&
+      oldY <= boxTop + dockCornerR &&
+      b.y <= boxBottom + b.r
+    ) {
+      return true;
+    }
+    pushOutOfBox(b, oldX, oldY);
+    return false;
+  }
+
+  function consumeSnowAt(globalX, radiusPx, depthToTake, yHint) {
+    const f = pickFloor(globalX, yHint);
+    const iMin = Math.max(0, Math.floor((f.x - radiusPx) / STEP));
+    const iMax = Math.min(f.len - 1, Math.ceil((f.x + radiusPx) / STEP));
+    let totalTaken = 0;
+    for (let i = iMin; i <= iMax; i++) {
+      const dist = Math.abs(i * STEP - f.x);
+      if (dist >= radiusPx) continue;
+      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+      const avail = Math.max(0, f.arr[i] - MIN_ROLL_SNOW);
+      const take = Math.min(avail, depthToTake * weight);
+      if (take > 0) {
+        f.arr[i] -= take;
+        totalTaken += take;
+      }
+    }
+    return totalTaken;
+  }
+
   function rollAndGrowBall(ball, distMoved, moveDir) {
-    if (distMoved < 0.4 || ball.r >= 34) return;
+    ball.rot = (ball.rot || 0) + (moveDir * distMoved) / ball.r;
+    // Bank tiny movements so slow rolls gather the same snow at any frame rate
+    distMoved += ball.rollCarry || 0;
+    ball.rollCarry = 0;
+    if (ball.r >= 34) return;
+    if (distMoved < 0.4) {
+      ball.rollCarry = distMoved;
+      return;
+    }
 
     const contactW = Math.max(10, ball.r * 0.85);
-    const depth = distMoved * 0.16;
+    const depth = distMoved * (ball.ghostHeld ? 0.26 : 0.16);
     const taken = consumeSnowAt(ball.x, contactW, depth, ball.y + ball.r);
 
     if (taken > 0.01) {
@@ -444,12 +634,26 @@
     }
   }
 
+  // Single exit point for balls, so a held ball is never left grabbed after it is gone
+  function removeBall(ball) {
+    detachBall(ball);
+    const idx = balls.indexOf(ball);
+    if (idx !== -1) balls.splice(idx, 1);
+    if (grabbedBall === ball) {
+      grabbedBall = null;
+      document.body.style.userSelect = "";
+      setCursor("");
+    }
+    ball.grabbed = false;
+    ball.ghostHeld = false;
+  }
+
   function collapseChain(chain) {
     const centerX = chain[0].x;
     for (const b of chain) {
       const ballArea = Math.PI * b.r * b.r;
       const clodCount = Math.max(14, Math.min(38, Math.round(b.r * 1.3)));
-      const snowPerClod = (ballArea * 0.12) / clodCount;
+      const snowPerClod = ballArea / clodCount;
 
       for (let k = 0; k < clodCount; k++) {
         const angle = Math.random() * Math.PI * 2;
@@ -466,9 +670,7 @@
       }
 
       emitSparks(b.x, b.y, 0, -40, 8);
-
-      const idx = balls.indexOf(b);
-      if (idx !== -1) balls.splice(idx, 1);
+      removeBall(b);
     }
   }
 
@@ -541,15 +743,45 @@
   let scrapeGathered = 0;
   let lastPointerX = 0;
   let lastPointerY = 0;
-  let pointerVX = 0;
-  let pointerVY = 0;
+
+  // Recent pointer positions; throw speed is measured over real time, so a paused hand means no throw
+  let pointerTrail = [];
+  function trackPointer(pos) {
+    const now = performance.now();
+    pointerTrail.push({ x: pos.x, y: pos.y, t: now });
+    while (pointerTrail.length > 1 && now - pointerTrail[0].t > 100) pointerTrail.shift();
+  }
+  function getPointerVelocity() {
+    const now = performance.now();
+    const last = pointerTrail[pointerTrail.length - 1];
+    const first = pointerTrail[0];
+    if (!last || last === first || now - last.t > 80) return { vx: 0, vy: 0 };
+    const span = Math.max(0.016, (last.t - first.t) / 1000);
+    const vx = (last.x - first.x) / span;
+    const vy = (last.y - first.y) / span;
+    const k = Math.min(1, 600 / Math.max(1, Math.hypot(vx, vy)));
+    return { vx: vx * k, vy: vy * k };
+  }
+
+  let currentCursor = "";
+  function setCursor(value) {
+    if (value === currentCursor) return;
+    currentCursor = value;
+    document.body.style.cursor = value;
+  }
+
+  // Leftover snow and snowballs stay playable after the snowfall is switched off
+  function canInteract() {
+    return snowEnabled || balls.length > 0 || trees.length > 0 || dockSnowMax > 1 || bottomSnowMax > 1;
+  }
+
+  const CONTROL_SELECTOR =
+    'button, a, input, textarea, select, [role="button"], [contenteditable="true"]';
 
   function isInsideChatInput(target, pos) {
     if (!target || !target.closest) return false;
     if (
-      target.closest(
-        'button, a, input, textarea, select, [role="button"], [contenteditable="true"]'
-      )
+      target.closest(CONTROL_SELECTOR)
     ) {
       return true;
     }
@@ -579,13 +811,11 @@
   }
 
   window.addEventListener("pointerdown", (e) => {
-    if (!snowEnabled || e.button !== 0) return;
+    if (e.button !== 0 || !canInteract()) return;
     if (
       e.target &&
       e.target.closest &&
-      e.target.closest(
-        'button, a, input, textarea, select, [role="button"], [contenteditable="true"]'
-      )
+      e.target.closest(CONTROL_SELECTOR)
     ) {
       return;
     }
@@ -593,8 +823,10 @@
     const pos = toCanvasCoords(e);
     lastPointerX = pos.x;
     lastPointerY = pos.y;
-    pointerVX = 0;
-    pointerVY = 0;
+    pointerTrail = [];
+    trackPointer(pos);
+
+    wake();
 
     // Always check snowballs FIRST so single-click selection works reliably even near the dock edge
     const hit = findBallAt(pos.x, pos.y);
@@ -602,13 +834,34 @@
       e.preventDefault();
       if (window.getSelection) window.getSelection().removeAllRanges();
       detachBall(hit);
+      // Taking a ball out of a ghost's hands: the ghost lets go and looks for more snow
+      if (hit.ghostHeld) {
+        hit.ghostHeld = false;
+        for (const g of ghosts) {
+          if (g.activeBall === hit) {
+            g.activeBall = null;
+            g.phase = "wait_snow";
+            g.t = 0;
+          }
+        }
+      }
       hit.grabbed = true;
       hit.vx = 0;
       hit.vy = 0;
       grabbedBall = hit;
       scrapingFloor = false;
       document.body.style.userSelect = "none";
-      document.body.style.cursor = "grabbing";
+      setCursor("grabbing");
+      return;
+    }
+
+    const tree = findTreeAt(pos.x, pos.y);
+    if (tree) {
+      e.preventDefault();
+      if (window.getSelection) window.getSelection().removeAllRanges();
+      grabTree(tree, pos);
+      document.body.style.userSelect = "none";
+      setCursor("grabbing");
       return;
     }
 
@@ -616,7 +869,8 @@
     if (
       pos.y > dockTop + dockFlatBottom + 8 &&
       pos.x >= dockLeft &&
-      pos.x <= dockLeft + dockW
+      pos.x <= dockLeft + dockW &&
+      pos.y < boxBottom
     ) {
       return;
     }
@@ -634,26 +888,33 @@
       scrapeGathered = 0;
       emitSparks(pos.x, getSnowSurfaceY(pos.x, pos.y), 0, -25, 4);
       document.body.style.userSelect = "none";
-      document.body.style.cursor = "grabbing";
+      setCursor("grabbing");
     }
   });
 
   window.addEventListener("pointermove", (e) => {
-    if (!snowEnabled) return;
     const pos = toCanvasCoords(e);
+    if (grabbedTree) {
+      moveTree(pos);
+      return;
+    }
+    if (!grabbedBall && !scrapingFloor) {
+      const overControl =
+        e.target && e.target.closest && e.target.closest(CONTROL_SELECTOR);
+      setCursor(!overControl && (findBallAt(pos.x, pos.y) || findTreeAt(pos.x, pos.y)) ? "grab" : "");
+      return;
+    }
     const dx = pos.x - lastPointerX;
     const dy = pos.y - lastPointerY;
+    lastPointerX = pos.x;
+    lastPointerY = pos.y;
 
     if (scrapingFloor) {
       const dist = Math.hypot(dx, dy);
-      const onDockFloor =
-        pos.x >= dockLeft &&
-        pos.x <= dockLeft + dockW &&
-        pos.y <= dockTop + dockH + 14;
+      const onDockFloor = isOverDockSurface(pos.x, pos.y);
       const onBottomFloor = pos.y >= getBottomSnowSurfaceY(pos.x) - 40;
       if (dist > 1 && (onDockFloor || onBottomFloor)) {
-        const taken = consumeSnowAt(pos.x, 14, dist * 0.22, pos.y);
-        scrapeGathered += taken;
+        scrapeGathered += consumeSnowAt(pos.x, 14, dist * 0.22, pos.y);
         emitSparks(
           pos.x,
           getSnowSurfaceY(pos.x, pos.y),
@@ -661,8 +922,9 @@
           -15,
           Math.min(4, Math.max(1, Math.floor(dist / 5)))
         );
-        if (scrapeGathered >= 10) {
-          const r = 10;
+        // The new ball holds exactly the snow that was scraped together
+        if (scrapeGathered >= 40) {
+          const r = Math.sqrt((scrapeGathered * STEP) / Math.PI);
           const surfY = getSnowSurfaceY(pos.x, pos.y);
           const b = createBall(pos.x, surfY - r, r);
           b.grabbed = true;
@@ -672,65 +934,69 @@
           emitSparks(pos.x, surfY, 0, -35, 6);
         }
       }
-      lastPointerX = pos.x;
-      lastPointerY = pos.y;
       return;
     }
 
-    if (!grabbedBall) return;
-    pointerVX = dx * 28;
-    pointerVY = dy * 28;
+    trackPointer(pos);
+    const ball = grabbedBall;
+    const prevX = ball.x;
+    const prevY = ball.y;
+    ball.x = Math.max(ball.r + 4, Math.min(bgW - ball.r - 4, pos.x));
+    ball.y = pos.y;
 
-    const prevX = grabbedBall.x;
-    grabbedBall.x = pos.x;
-    grabbedBall.y = pos.y;
-
-    const onDock = isOverDockSurface(grabbedBall.x, grabbedBall.y + grabbedBall.r);
-    const floorY = onDock
-      ? dockTop + dockFlatBottom + getDockCornerDrop(Math.max(0, Math.min(dockW, grabbedBall.x - dockLeft)))
-      : bgH;
-    const surfY = getSnowSurfaceY(grabbedBall.x, grabbedBall.y + grabbedBall.r);
-    if (grabbedBall.y + grabbedBall.r >= surfY - 4) {
-      const prevY = grabbedBall.y;
-      grabbedBall.y = Math.min(surfY - grabbedBall.r, floorY - grabbedBall.r);
-      if (Math.abs(prevY - (surfY - grabbedBall.r)) < 40) {
-        const dist = Math.abs(grabbedBall.x - prevX);
-        const dir = Math.sign(grabbedBall.x - prevX) || 1;
-        rollAndGrowBall(grabbedBall, dist, dir);
+    const onDock = resolveSupport(ball, prevX, prevY);
+    const restY = ballRestY(ball.x, ball.r, onDock);
+    if (ball.y >= restY - 4) {
+      const nearSurface = ball.y - restY < 40;
+      ball.y = restY;
+      if (nearSurface) {
+        rollAndGrowBall(ball, Math.abs(ball.x - prevX), Math.sign(ball.x - prevX) || 1);
         // Re-clamp after radius growth so it stays strictly on top of the floor
-        grabbedBall.y = Math.min(
-          getSnowSurfaceY(grabbedBall.x, grabbedBall.y + grabbedBall.r) -
-            grabbedBall.r,
-          floorY - grabbedBall.r
-        );
+        ball.y = ballRestY(ball.x, ball.r, onDock);
       }
     }
 
     // Immediate collision check while dragging so grabbed ball pushes or destroys others
-    resolveBallCollisions(grabbedBall, pointerVX, pointerVY);
-
-    lastPointerX = pos.x;
-    lastPointerY = pos.y;
+    resolveBallCollisions();
   });
 
-  function releaseGrabbed() {
+  function releaseGrabbed(e) {
+    if (scrapingFloor && scrapeGathered > 0) {
+      // Not enough for a ball: put the loose snow back
+      depositSnowArea(lastPointerX, 14, scrapeGathered * STEP, lastPointerY);
+      scrapeGathered = 0;
+    }
     scrapingFloor = false;
     document.body.style.userSelect = "";
+    if (grabbedTree) {
+      dropTree();
+      setCursor(e && e.type === "pointerup" ? "grab" : "");
+      return;
+    }
     if (!grabbedBall) {
-      document.body.style.cursor = "";
+      setCursor("");
       return;
     }
     const b = grabbedBall;
-    b.grabbed = false;
-    b.vx = Math.max(-360, Math.min(360, pointerVX));
-    b.vy = Math.max(-360, Math.min(360, pointerVY));
-    tryStackBall(b);
+    const v = getPointerVelocity();
     grabbedBall = null;
-    document.body.style.cursor = "";
+    b.grabbed = false;
+    b.vx = v.vx;
+    b.vy = v.vy;
+    tryStackBall(b);
+    setCursor(e && e.type === "pointerup" ? "grab" : "");
   }
 
   window.addEventListener("pointerup", releaseGrabbed);
   window.addEventListener("pointercancel", releaseGrabbed);
+  // Keep touch drags from scrolling the page while something is held
+  window.addEventListener(
+    "touchmove",
+    (e) => {
+      if ((grabbedBall || grabbedTree || scrapingFloor) && e.cancelable) e.preventDefault();
+    },
+    { passive: false }
+  );
 
   function spawnPlowSpillBehind(x, y, dir, amount, count) {
     for (let k = 0; k < count; k++) {
@@ -749,6 +1015,15 @@
   }
 
   function updatePlow(dt) {
+    if (plow.sweepLeft > 0) {
+      // Thin leftovers melt away smoothly behind the plow instead of vanishing
+      plow.sweepLeft = Math.max(0, plow.sweepLeft - dt);
+      const keep = Math.exp(-dt * 4);
+      for (let i = 0; i < cols; i++) heights[i] *= keep;
+      if (!plow.active) {
+        for (let i = 0; i < bottomCols; i++) bottomHeights[i] *= keep;
+      }
+    }
     if (!plow.active) return;
     if (plow.reverseCooldown > 0) {
       plow.reverseCooldown = Math.max(0, plow.reverseCooldown - dt);
@@ -796,7 +1071,7 @@
               vx: 25 + Math.random() * 35,
               vy: 15 + Math.random() * 25,
               r: 2.2 + Math.random() * 2.2,
-              snowAmount: remaining * 0.8,
+              snowAmount: remaining * STEP,
               ignoreDock: true,
               shade: "#f4f3ef"
             });
@@ -805,31 +1080,17 @@
           // ~18% scatters as sparks & small clods; heavy piles spill over the blade behind
           emitSparks(bladeX + 2, groundY - 6, 155, -75, 5, 1.25);
           if (scooped > 55 && plow.reverseCount < 3) {
-            spawnPlowSpillBehind(plow.x, groundY, 1, 1.8, 3);
+            spawnPlowSpillBehind(plow.x, groundY, 1, (scooped * 0.25 * STEP) / 3, 3);
           }
         }
       }
 
-      // Snowmen/snowballs hit by the blade shatter, spilling snow both ahead and behind
-      for (let i = balls.length - 1; i >= 0; i--) {
-        const b = balls[i];
-        if (
-          b.y <= groundY + 35 &&
-          b.x <= bladeX + b.r * 0.7 &&
-          b.x >= plow.x - 36
-        ) {
-          emitSparks(b.x, b.y, 165, -80, 10, 1.3);
-          const aheadX = Math.min(dockLeft + dockW - 8, bladeX + 18);
-          depositSnowAt(aheadX, 18, b.r * 0.45, groundY);
-          const spillCount = Math.max(3, Math.min(9, Math.round(b.r * 0.4)));
-          const perClod = (Math.PI * b.r * b.r * 0.05) / spillCount;
-          if (!plow.reversing && plow.reverseCount < 3) {
-            spawnPlowSpillBehind(plow.x, groundY, 1, perClod, spillCount);
-          }
-          detachBall(b);
-          balls.splice(i, 1);
-        }
-      }
+      plowHitBalls(
+        plow.x - 36,
+        bladeX,
+        Math.max(dockLeft + 8, Math.min(dockLeft + dockW - 8, bladeX + 18)),
+        groundY
+      );
 
       // Check if snow spilled behind the truck -> reverse to clean it up!
       if (
@@ -850,7 +1111,7 @@
         }
         if (spilledX !== -1) {
           plow.reversing = true;
-          plow.reverseUntilX = Math.max(dockLeft + 18, spilledX - 58);
+          plow.reverseUntilX = Math.max(dockLeft - 60, spilledX - 58);
           plow.reverseCount++;
         }
       } else if (plow.reversing && plow.x <= plow.reverseUntilX) {
@@ -858,7 +1119,7 @@
         plow.reverseCooldown = 0.45;
       }
 
-      if (!plow.reversing && plow.x > dockLeft + dockW - 22) {
+      if (!plow.reversing && plow.x > dockLeft + dockW + 40) {
         // Push any remaining edge snow off the right side onto the bottom floor
         let edgeLeftover = 0;
         for (let i = Math.max(0, cols - 10); i < cols; i++) {
@@ -874,13 +1135,13 @@
               vx: 25 + Math.random() * 45,
               vy: 10 + Math.random() * 25,
               r: 2.2 + Math.random() * 2.4,
-              snowAmount: (edgeLeftover * 0.7) / n,
+              snowAmount: (edgeLeftover * STEP) / n,
               ignoreDock: true,
               shade: "#f4f3ef"
             });
           }
         }
-        for (let i = 0; i < cols; i++) heights[i] = 0;
+        plow.sweepLeft = 1.5;
         plow.phase = "bottom";
         plow.dir = -1;
         plow.x = bgW + 60;
@@ -919,26 +1180,12 @@
         }
         emitSparks(bladeX - 2, groundY - 6, -155, -75, 5, 1.25);
         if (scooped > 55 && plow.reverseCount < 3) {
-          spawnPlowSpillBehind(plow.x, groundY, -1, 1.8, 3);
+          spawnPlowSpillBehind(plow.x, groundY, -1, (scooped * 0.25 * STEP) / 3, 3);
         }
       }
     }
 
-    for (let i = balls.length - 1; i >= 0; i--) {
-      const b = balls[i];
-      if (b.x >= bladeX - b.r * 0.7 && b.x <= plow.x + 36) {
-        emitSparks(b.x, b.y, -165, -80, 10, 1.3);
-        const aheadX = Math.max(8, bladeX - 18);
-        depositSnowAt(aheadX, 18, b.r * 0.45, groundY);
-        const spillCount = Math.max(3, Math.min(9, Math.round(b.r * 0.4)));
-        const perClod = (Math.PI * b.r * b.r * 0.05) / spillCount;
-        if (!plow.reversing && plow.reverseCount < 3) {
-          spawnPlowSpillBehind(plow.x, groundY, -1, perClod, spillCount);
-        }
-        detachBall(b);
-        balls.splice(i, 1);
-      }
-    }
+    plowHitBalls(bladeX, plow.x + 36, Math.max(8, bladeX - 18), groundY);
 
     // Check if snow spilled behind the truck on the bottom floor -> reverse to clean it up!
     if (
@@ -969,17 +1216,15 @@
 
     if (!plow.reversing && plow.x < -120) {
       plow.active = false;
-      for (let i = 0; i < cols; i++) heights[i] = 0;
-      for (let i = 0; i < bottomCols; i++) bottomHeights[i] = 0;
-      balls.length = 0;
-      snowClods.length = 0;
+      plow.sweepLeft = 1.5;
+      setButtonBusy(snowplowBtn, false);
     }
   }
 
   function destroyBall(b, impactVX, impactVY) {
     const ballArea = Math.PI * b.r * b.r;
     const clodCount = Math.max(10, Math.min(28, Math.round(b.r * 1.1)));
-    const snowPerClod = (ballArea * 0.1) / clodCount;
+    const snowPerClod = ballArea / clodCount;
 
     for (let k = 0; k < clodCount; k++) {
       const angle = Math.random() * Math.PI * 2;
@@ -997,15 +1242,14 @@
     emitSparks(b.x, b.y, (impactVX || 0) * 0.3, -45, 10, 1.15);
 
     const above = b.stackAbove;
-    detachBall(b);
-    const idx = balls.indexOf(b);
-    if (idx !== -1) balls.splice(idx, 1);
+    removeBall(b);
     if (above) {
       above.vy = -20;
     }
   }
 
-  function resolveBallCollisions(activeGrabbed, grabVX, grabVY) {
+  function resolveBallCollisions() {
+    const held = getPointerVelocity();
     for (let i = 0; i < balls.length; i++) {
       const a = balls[i];
       if (!a) continue;
@@ -1031,28 +1275,29 @@
           continue;
         }
 
-        const avx = a === activeGrabbed ? grabVX : a.vx;
-        const avy = a === activeGrabbed ? grabVY : a.vy;
-        const bvx = b === activeGrabbed ? grabVX : b.vx;
-        const bvy = b === activeGrabbed ? grabVY : b.vy;
-        const relSpeed = Math.hypot(avx - bvx, avy - bvy);
+        const avx = a === grabbedBall ? held.vx : a.vx;
+        const avy = a === grabbedBall ? held.vy : a.vy;
+        const bvx = b === grabbedBall ? held.vx : b.vx;
+        const bvy = b === grabbedBall ? held.vy : b.vy;
+        const nx = dist > 0.001 ? dx / dist : 1;
+        const ny = dist > 0.001 ? dy / dist : 0;
+        const closingSpeed = (avx - bvx) * nx + (avy - bvy) * ny;
 
-        // If one ball is bigger and hits the smaller one, destroy the smaller ball!
-        const aHitsB = a.grabbed || Math.hypot(avx, avy) >= Math.hypot(bvx, bvy);
-        if (a.r > b.r * 1.15 && (aHitsB || relSpeed > 45)) {
-          destroyBall(b, avx, avy);
-          j--;
-          continue;
-        }
-        if (b.r > a.r * 1.15 && (!aHitsB || relSpeed > 45)) {
-          destroyBall(a, bvx, bvy);
-          i--;
-          break;
+        // A real impact lets the bigger ball smash the smaller one; gentle contact only pushes
+        if (closingSpeed > 45) {
+          if (a.r > b.r * 1.15) {
+            destroyBall(b, avx, avy);
+            j--;
+            continue;
+          }
+          if (b.r > a.r * 1.15) {
+            destroyBall(a, bvx, bvy);
+            i--;
+            break;
+          }
         }
 
         // Otherwise push apart & transfer momentum so balls never pass through each other
-        const nx = dist > 0.001 ? dx / dist : 1;
-        const ny = dist > 0.001 ? dy / dist : 0;
         const overlap = minDist - dist;
 
         if (a.grabbed && !b.grabbed) {
@@ -1121,7 +1366,10 @@
       }
     }
     // Light curvature smoothing so peaks look soft without spreading snow across the whole floor
+    // (the two ends exchange with their neighbour so no snow is lost there)
     let prev = arr[0];
+    const endFlow = (arr[len - 2] - arr[len - 1]) * 0.06;
+    arr[0] += (arr[1] - arr[0]) * 0.06;
     for (let i = 1; i < len - 1; i++) {
       const cur = arr[i];
       const next = arr[i + 1];
@@ -1129,11 +1377,12 @@
       arr[i] = cur + laplacian * 0.06;
       prev = cur;
     }
+    arr[len - 1] += endFlow;
   }
 
-  function updatePhysics(dt) {
-    updatePlow(dt);
-
+  // Snowbanks settle in fixed 60 Hz steps so they behave the same on every display
+  let settleAccum = 0;
+  function settleSnowbanks() {
     // 1. Natural snowbank physics (angle of repose + curvature rounding)
     relaxHeightmap(heights, cols);
     relaxHeightmap(bottomHeights, bottomCols);
@@ -1155,7 +1404,7 @@
               vx: -4 - Math.random() * 8,
               vy: 18 + Math.random() * 24,
               r: 2.0 + Math.random() * 2.0,
-              snowAmount: amount * 0.9,
+              snowAmount: amount * STEP,
               ignoreDock: true,
               shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
             });
@@ -1177,7 +1426,7 @@
               vx: 4 + Math.random() * 8,
               vy: 18 + Math.random() * 24,
               r: 2.0 + Math.random() * 2.0,
-              snowAmount: amount * 0.9,
+              snowAmount: amount * STEP,
               ignoreDock: true,
               shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
             });
@@ -1186,14 +1435,35 @@
       }
     }
 
+  }
+
+  function updatePhysics(dt) {
+    updatePlow(dt);
+
+    settleAccum = Math.min(0.05, settleAccum + dt);
+    while (settleAccum >= 1 / 60 - 1e-6) {
+      settleAccum -= 1 / 60;
+      settleSnowbanks();
+    }
+
     // 2. Collapse & edge-spill snow clods falling onto the floor
     const gravity = 640;
     for (let i = snowClods.length - 1; i >= 0; i--) {
       const c = snowClods[i];
       c.vy += gravity * dt;
       c.vx *= 1 - Math.min(0.4, dt * 1.1);
+      const prevX = c.x;
+      const prevY = c.y;
       c.x += c.vx * dt;
       c.y += c.vy * dt;
+      // Bounce off the sides of the chat box
+      if (!c.ignoreDock && c.y > boxTop + dockCornerR && c.y < boxBottom) {
+        const right = dockLeft + dockW;
+        if ((prevX <= dockLeft && c.x > dockLeft) || (prevX >= right && c.x < right)) {
+          c.x = prevX;
+          c.vx *= -0.3;
+        }
+      }
 
       if (c.x < -20 || c.x > bgW + 20 || c.y > bgH + 20) {
         snowClods.splice(i, 1);
@@ -1202,9 +1472,9 @@
 
       const surfY = c.ignoreDock
         ? getBottomSnowSurfaceY(c.x)
-        : getSnowSurfaceY(c.x, c.y);
+        : getSnowSurfaceY(c.x, prevY);
       if (c.y >= surfY) {
-        depositSnowAt(c.x, 18, c.snowAmount * 0.9, c.ignoreDock ? bgH : c.y);
+        depositSnowArea(c.x, 18, c.snowAmount, c.ignoreDock ? bgH : prevY);
         if (c.ignoreDock && Math.random() < 0.35) {
           emitSparks(c.x, surfY, c.vx * 0.25, -18, 2, 0.9);
         }
@@ -1250,6 +1520,7 @@
 
       b.vy += gravity * dt;
       const oldX = b.x;
+      const oldY = b.y;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
 
@@ -1263,16 +1534,12 @@
 
       if (b.vy > 0 && tryStackBall(b)) continue;
 
-      const onDock = isOverDockSurface(b.x, b.y + b.r);
-      const floorY = onDock
-        ? dockTop + dockFlatBottom + getDockCornerDrop(Math.max(0, Math.min(dockW, b.x - dockLeft)))
-        : bgH;
-      const surfY = getSnowSurfaceY(b.x, b.y + b.r);
-      const maxY = Math.min(surfY - b.r, floorY - b.r);
+      const onDock = resolveSupport(b, oldX, oldY);
+      const maxY = ballRestY(b.x, b.r, onDock);
       if (b.y >= maxY) {
         b.y = maxY;
         if (b.vy > 85) {
-          emitSparks(b.x, surfY, b.vx * 0.3, -15, 4);
+          emitSparks(b.x, maxY + b.r, b.vx * 0.3, -15, 4);
           b.vy = -b.vy * 0.16;
         } else {
           b.vy = 0;
@@ -1285,17 +1552,18 @@
         const dir = Math.sign(b.x - oldX) || 1;
         rollAndGrowBall(b, rolled, dir);
         // Re-clamp after radius growth so the ball never dips into the floor
-        b.y = Math.min(
-          getSnowSurfaceY(b.x, b.y + b.r) - b.r,
-          floorY - b.r
-        );
+        b.y = ballRestY(b.x, b.r, onDock);
+        // Rounded corners are a slope: balls left there roll off the box
+        if (onDock) {
+          b.vx += (cornerOffset(b.x) / (dockCornerR + b.r)) * gravity * 0.6 * dt;
+        }
       } else {
         b.vx *= 1 - Math.min(0.4, dt * 0.4);
       }
     }
 
     // 5. Ball-to-ball push & bigger-destroys-smaller collisions
-    resolveBallCollisions(grabbedBall, pointerVX, pointerVY);
+    resolveBallCollisions();
 
     // 6. Smooth cursor-tracking parallax for snowman eyes & nose
     for (const b of balls) {
@@ -1312,47 +1580,466 @@
       const ease = Math.min(1, dt * 12);
       b.lookX += (tx - b.lookX) * ease;
       b.lookY += (ty - b.lookY) * ease;
+      const wearsHat = b.stackBelow && !b.stackAbove ? 1 : 0;
+      b.hatScale = (b.hatScale || 0) + (wearsHat - (b.hatScale || 0)) * ease;
     }
 
     // 7. Animated ghost builders
     updateGhosts(dt);
   }
 
+  // Christmas trees stand behind the snowballs and snowmen; the plow knocks them down
+  const MAX_TREES = 6;
+  const LIGHT_COLORS = ["#ffd166", "#ff6b6b", "#6ec6ff", "#8ef0a4", "#ff9f5a"];
+  const trees = [];
+  let grabbedTree = null;
+
+  function treeFullHeight(t) {
+    return (t.onDock ? 78 : Math.min(128, bgH - boxBottom - 20)) * t.size;
+  }
+
+  function treeBaseY(t) {
+    return t.y !== null ? t.y : t.onDock ? boxTop + 1 : bgH;
+  }
+
+  function findTreeAt(x, y) {
+    for (let i = trees.length - 1; i >= 0; i--) {
+      const t = trees[i];
+      if (t.fall) continue;
+      const up = (treeBaseY(t) - y) / t.h;
+      if (up < 0 || up > 1.04) continue;
+      if (Math.abs(x - t.x) <= t.h * 0.36 * (1 - up) + 8) return t;
+    }
+    return null;
+  }
+
+  function grabTree(t, pos) {
+    grabbedTree = t;
+    t.y = treeBaseY(t);
+    t.vy = 0;
+    t.gripX = t.x - pos.x;
+    t.gripY = t.y - pos.y;
+  }
+
+  // While held, the tree follows the pointer and picks the floor it would land on
+  function moveTree(pos) {
+    const t = grabbedTree;
+    t.x = Math.max(30, Math.min(bgW - 30, pos.x + t.gripX));
+    t.y = Math.max(t.h * 0.6, Math.min(bgH, pos.y + t.gripY));
+    const overBox = t.x > dockLeft && t.x < dockLeft + dockW;
+    t.onDock = !isBottomRoomy() || (overBox && t.y < (boxTop + boxBottom) / 2);
+  }
+
+  function dropTree() {
+    const t = grabbedTree;
+    grabbedTree = null;
+    if (t.onDock) t.x = Math.max(dockLeft + 34, Math.min(dockLeft + dockW - 34, t.x));
+    t.vy = 0;
+  }
+
+  function addTree() {
+    if (trees.length >= MAX_TREES) return;
+    const onDock = !isBottomRoomy() || Math.random() < 0.3;
+    const minX = onDock ? dockLeft + 40 : 60;
+    const maxX = onDock ? dockLeft + dockW - 40 : bgW - 60;
+    // Pick the spot farthest from other trees and snowmen
+    let bestX = (minX + maxX) / 2;
+    let bestGap = -1;
+    for (let k = 0; k < 24; k++) {
+      const x = minX + Math.random() * (maxX - minX);
+      let gap = Infinity;
+      for (const t of trees) if (t.onDock === onDock) gap = Math.min(gap, Math.abs(t.x - x));
+      for (const b of balls) {
+        if (isOverDockSurface(b.x, b.y) === onDock) gap = Math.min(gap, Math.abs(b.x - x));
+      }
+      for (const g of ghosts) {
+        if (g.onBottom !== onDock) gap = Math.min(gap, Math.abs(g.targetX - x));
+      }
+      gap = Math.min(gap, 260) + Math.random() * 20;
+      if (gap > bestGap) {
+        bestGap = gap;
+        bestX = x;
+      }
+    }
+    trees.push({
+      x: bestX,
+      onDock,
+      y: null, // base height while held or falling; null once planted
+      vy: 0,
+      h: 78,
+      tilt: 0,
+      size: 0.85 + Math.random() * 0.3,
+      age: 0,
+      snow: 0.25,
+      fall: 0,
+      fallDir: 1,
+      seed: Math.random() * 10
+    });
+    const added = trees[trees.length - 1];
+    added.h = treeFullHeight(added);
+    added.lastX = added.x;
+    setButtonBusy(treeBtn, trees.length >= MAX_TREES);
+    wake();
+  }
+
+  function updateTrees(dt) {
+    for (let i = trees.length - 1; i >= 0; i--) {
+      const t = trees[i];
+      t.age += dt;
+      t.snow = Math.min(1, t.snow + (dt / 40) * snowAlpha);
+      t.h += (treeFullHeight(t) - t.h) * Math.min(1, dt * 10);
+
+      // Lean into the drag, then settle upright
+      const speed = t === grabbedTree && dt > 0 ? (t.x - t.lastX) / dt : 0;
+      const lean = reduceMotion ? 0 : Math.max(-0.28, Math.min(0.28, speed * 0.0006));
+      t.tilt += (lean - t.tilt) * Math.min(1, dt * 9);
+      t.lastX = t.x;
+
+      if (t.y !== null && t !== grabbedTree) {
+        const floorY = t.onDock ? boxTop + 1 : bgH;
+        t.vy += 640 * dt;
+        t.y += t.vy * dt;
+        if (t.y >= floorY) {
+          if (t.vy > 60) {
+            emitSparks(t.x - 14, floorY - 2, -45, -10, 5);
+            emitSparks(t.x + 14, floorY - 2, 45, -10, 5);
+          }
+          t.y = null;
+          t.vy = 0;
+        }
+      }
+      if (
+        !t.fall &&
+        t.y === null &&
+        plow.active &&
+        (plow.phase === "dock") === t.onDock &&
+        Math.abs(t.x - (plow.x + plow.dir * 20)) < 30
+      ) {
+        t.fall = 0.001;
+        t.fallDir = plow.dir;
+        const baseY = t.onDock ? boxTop : bgH;
+        emitSparks(t.x, baseY - 40, plow.dir * 60, -30, 14, 1.2);
+      }
+      if (t.fall) {
+        t.fall += dt;
+        if (t.fall > 1) {
+          trees.splice(i, 1);
+          setButtonBusy(treeBtn, trees.length >= MAX_TREES);
+        }
+      }
+    }
+  }
+
+  function drawTree(t, timeSec) {
+    const h = t.h;
+    const baseY = treeBaseY(t);
+    const p = Math.min(1, t.age / 0.7);
+    // Pops up with a small overshoot
+    const grow = reduceMotion ? 1 : 1 + 2.7 * Math.pow(p - 1, 3) + 1.7 * Math.pow(p - 1, 2);
+    if (grow <= 0.01) return;
+
+    if (t.y !== null) {
+      // Shadow marks where a lifted tree will land
+      const surfY = getSnowSurfaceY(t.x, t.onDock ? boxTop : bgH);
+      const near = Math.max(0.25, 1 - Math.max(0, surfY - t.y) / 260);
+      drawGroundShadow(t.x, surfY, h * 0.3 * near, 0.32 * near, 0.12);
+    }
+
+    bgCtx.save();
+    if (t.onDock && !t.fall && t.y === null) {
+      // The snowbank on the chat box covers the foot of the tree
+      bgCtx.beginPath();
+      bgCtx.moveTo(t.x - h, 0);
+      for (let x = t.x - h; x <= t.x + h; x += STEP) {
+        const cx = Math.max(dockLeft, Math.min(dockLeft + dockW, x));
+        bgCtx.lineTo(x, getSnowSurfaceY(cx, boxTop) + 1);
+      }
+      bgCtx.lineTo(t.x + h, 0);
+      bgCtx.closePath();
+      bgCtx.clip();
+    }
+    bgCtx.translate(t.x, baseY);
+    bgCtx.rotate(t.tilt);
+    if (t.fall) {
+      const f = Math.min(1, t.fall / 0.55);
+      bgCtx.rotate(t.fallDir * f * f * 1.5);
+      bgCtx.globalAlpha = Math.max(0, Math.min(1, (1 - t.fall) / 0.4));
+    }
+    bgCtx.scale(grow, grow);
+    const baseAlpha = bgCtx.globalAlpha;
+
+    bgCtx.fillStyle = "#5a3f2d";
+    bgCtx.fillRect(-h * 0.045, -h * 0.16, h * 0.09, h * 0.16);
+
+    // [bottom, top, half width] of each tier, bottom first, as fractions of the height
+    const tiers = [
+      [0.12, 0.52, 0.34],
+      [0.34, 0.74, 0.27],
+      [0.57, 0.95, 0.19]
+    ];
+    for (const [y0, y1, w] of tiers) {
+      const yb = -h * y0,
+        yt = -h * y1,
+        hw = h * w;
+      const g = bgCtx.createLinearGradient(-hw, 0, hw, 0);
+      g.addColorStop(0, "#2f7d55");
+      g.addColorStop(0.5, "#23664a");
+      g.addColorStop(1, "#164636");
+      bgCtx.fillStyle = g;
+      bgCtx.beginPath();
+      bgCtx.moveTo(0, yt);
+      bgCtx.quadraticCurveTo(hw * 0.28, yb - (yb - yt) * 0.35, hw, yb);
+      // Scalloped lower edge
+      for (let k = 0; k < 4; k++) {
+        const x1 = hw - (k + 1) * (hw / 2);
+        bgCtx.quadraticCurveTo(x1 + hw * 0.25, yb + h * 0.045, x1, yb);
+      }
+      bgCtx.quadraticCurveTo(-hw * 0.28, yb - (yb - yt) * 0.35, 0, yt);
+      bgCtx.fill();
+
+      // Snow resting on the branch tips, building up while it snows
+      bgCtx.strokeStyle = "rgba(240, 246, 255, 0.92)";
+      bgCtx.lineCap = "round";
+      bgCtx.lineWidth = h * (0.012 + 0.024 * t.snow);
+      for (const side of [-1, 1]) {
+        bgCtx.beginPath();
+        bgCtx.moveTo(side * hw * 0.94, yb - h * 0.012);
+        bgCtx.quadraticCurveTo(side * hw * 0.62, yb - h * 0.055, side * hw * 0.42, yb - h * 0.125);
+        bgCtx.stroke();
+      }
+    }
+
+    // String lights along each tier, twinkling out of step
+    let n = 0;
+    for (const [y0, , w] of tiers) {
+      const count = w > 0.3 ? 5 : w > 0.2 ? 4 : 3;
+      for (let k = 0; k < count; k++) {
+        const u = (k + 0.5) / count - 0.5;
+        const x = u * 1.45 * h * w;
+        const y = -h * (y0 + 0.055 - Math.abs(u) * 0.05 + (k % 2) * 0.045);
+        const glow = reduceMotion ? 0.85 : 0.55 + 0.45 * Math.sin(timeSec * 2.4 + n * 2.1 + t.seed);
+        bgCtx.fillStyle = LIGHT_COLORS[n % LIGHT_COLORS.length];
+        bgCtx.globalAlpha = baseAlpha * glow * 0.28;
+        bgCtx.beginPath();
+        bgCtx.arc(x, y, h * 0.045, 0, Math.PI * 2);
+        bgCtx.fill();
+        bgCtx.globalAlpha = baseAlpha * (0.45 + 0.55 * glow);
+        bgCtx.beginPath();
+        bgCtx.arc(x, y, h * 0.018, 0, Math.PI * 2);
+        bgCtx.fill();
+        n++;
+      }
+    }
+
+    // Star
+    const starY = -h * 0.96;
+    const halo = bgCtx.createRadialGradient(0, starY, 0, 0, starY, h * 0.2);
+    halo.addColorStop(0, "rgba(255, 214, 110, 0.5)");
+    halo.addColorStop(1, "rgba(255, 214, 110, 0)");
+    bgCtx.globalAlpha = baseAlpha;
+    bgCtx.fillStyle = halo;
+    bgCtx.fillRect(-h * 0.2, starY - h * 0.2, h * 0.4, h * 0.4);
+    bgCtx.fillStyle = "#ffd76a";
+    bgCtx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = -Math.PI / 2 + (k * Math.PI) / 5;
+      const rad = h * (k % 2 ? 0.028 : 0.065);
+      bgCtx.lineTo(Math.cos(a) * rad, starY + Math.sin(a) * rad);
+    }
+    bgCtx.closePath();
+    bgCtx.fill();
+    bgCtx.restore();
+  }
+
+  const FRONT_DEPTH = 0.72;
+  let softFlake = null;
+  function drawFlake(f) {
+    bgCtx.globalAlpha = f.alpha * snowAlpha;
+    if (f.depth < 0.45) {
+      // Distant flakes are out of focus
+      const size = f.r * 4.4;
+      bgCtx.drawImage(softFlake, f.x - size / 2, f.y - size / 2, size, size);
+    } else {
+      bgCtx.fillStyle = "#f5f7fa";
+      bgCtx.beginPath();
+      bgCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+    bgCtx.globalAlpha = 1;
+  }
+
+  // Aurora curtains: each ribbon is a cached vertical ray, repeated along a waving lower hem
+  const ribbons = [
+    { y: 0.3, amp: 26, freq: 0.0042, speed: 0.32, h: 190, alpha: 0.34, colors: ["168, 85, 247", "45, 212, 191", "74, 245, 165"] },
+    { y: 0.24, amp: 34, freq: 0.0031, speed: -0.24, h: 170, alpha: 0.26, colors: ["217, 70, 239", "99, 102, 241", "56, 189, 248"] },
+    { y: 0.36, amp: 20, freq: 0.0056, speed: 0.42, h: 130, alpha: 0.2, colors: ["129, 140, 248", "52, 211, 153", "134, 239, 172"] }
+  ];
+  const stars = [];
+
+  function buildSprites() {
+    softFlake = document.createElement("canvas");
+    softFlake.width = softFlake.height = 32;
+    const fCtx = softFlake.getContext("2d");
+    const fGrad = fCtx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    fGrad.addColorStop(0, "rgba(236, 242, 252, 1)");
+    fGrad.addColorStop(0.35, "rgba(236, 242, 252, 0.6)");
+    fGrad.addColorStop(1, "rgba(236, 242, 252, 0)");
+    fCtx.fillStyle = fGrad;
+    fCtx.fillRect(0, 0, 32, 32);
+
+    for (const rib of ribbons) {
+      rib.ray = document.createElement("canvas");
+      rib.ray.width = 1;
+      rib.ray.height = 128;
+      const rCtx = rib.ray.getContext("2d");
+      const grad = rCtx.createLinearGradient(0, 0, 0, 128);
+      grad.addColorStop(0, `rgba(${rib.colors[0]}, 0)`);
+      grad.addColorStop(0.4, `rgba(${rib.colors[0]}, 0.3)`);
+      grad.addColorStop(0.7, `rgba(${rib.colors[1]}, 0.65)`);
+      grad.addColorStop(0.9, `rgba(${rib.colors[2]}, 1)`);
+      grad.addColorStop(1, `rgba(${rib.colors[2]}, 0)`);
+      rCtx.fillStyle = grad;
+      rCtx.fillRect(0, 0, 1, 128);
+    }
+
+    for (let i = 0; i < 80; i++) {
+      const y = Math.random();
+      stars.push({
+        x: Math.random(),
+        y: y * 0.6,
+        r: 0.5 + Math.random() * 0.9,
+        alpha: (0.35 + Math.random() * 0.6) * (1 - y * 0.7),
+        speed: 0.8 + Math.random() * 2.2,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+  }
+
   function drawAurora(timeSec) {
     if (auroraAlpha <= 0.01) return;
     bgCtx.save();
-    bgCtx.globalCompositeOperation = "screen";
-    bgCtx.globalAlpha = auroraAlpha;
-
-    const ribbons = [
-      { yBase: bgH * 0.14, amp: 24, freq: 0.0045, speed: 0.45, h: 130, c1: "rgba(42, 245, 160, 0.36)", c2: "rgba(34, 211, 238, 0.16)" },
-      { yBase: bgH * 0.19, amp: 32, freq: 0.0036, speed: -0.35, h: 150, c1: "rgba(56, 189, 248, 0.28)", c2: "rgba(168, 85, 247, 0.18)" },
-      { yBase: bgH * 0.11, amp: 18, freq: 0.006, speed: 0.6, h: 105, c1: "rgba(192, 132, 252, 0.22)", c2: "rgba(42, 245, 160, 0.12)" }
-    ];
-
-    for (const r of ribbons) {
-      const grad = bgCtx.createLinearGradient(0, r.yBase - r.h * 0.4, 0, r.yBase + r.h);
-      grad.addColorStop(0, "rgba(0,0,0,0)");
-      grad.addColorStop(0.28, r.c1);
-      grad.addColorStop(0.65, r.c2);
-      grad.addColorStop(1, "rgba(0,0,0,0)");
-
-      bgCtx.fillStyle = grad;
+    bgCtx.fillStyle = "#eaf1ff";
+    for (const st of stars) {
+      const twinkle = 0.6 + 0.4 * Math.sin(timeSec * st.speed + st.phase);
+      bgCtx.globalAlpha = auroraAlpha * st.alpha * twinkle;
       bgCtx.beginPath();
-      bgCtx.moveTo(0, r.yBase + r.h);
-      for (let x = 0; x <= bgW; x += 20) {
-        const y =
-          r.yBase +
-          Math.sin(x * r.freq + timeSec * r.speed) * r.amp +
-          Math.cos(x * r.freq * 1.8 - timeSec * r.speed * 0.7) * (r.amp * 0.45);
-        bgCtx.lineTo(x, y);
-      }
-      bgCtx.lineTo(bgW, r.yBase + r.h);
-      bgCtx.closePath();
+      bgCtx.arc(st.x * bgW, st.y * bgH, st.r, 0, Math.PI * 2);
       bgCtx.fill();
     }
 
+    bgCtx.globalCompositeOperation = "screen";
+    const colW = 4;
+    for (const rib of ribbons) {
+      const t = timeSec * rib.speed;
+      for (let x = 0; x < bgW; x += colW) {
+        const hem =
+          bgH * rib.y +
+          Math.sin(x * rib.freq + t) * rib.amp +
+          Math.sin(x * rib.freq * 2.7 - t * 1.4) * rib.amp * 0.35;
+        // Slow bands decide where the curtain is lit; fine folds give it vertical rays
+        const band = 0.5 + 0.5 * Math.sin(x * rib.freq * 1.3 - t * 0.8 + rib.h);
+        const folds =
+          0.72 +
+          0.18 * Math.sin(x * 0.055 + t * 2.1) +
+          0.1 * Math.sin(x * 0.13 - t * 2.8);
+        bgCtx.globalAlpha = auroraAlpha * rib.alpha * (0.15 + 0.85 * band) * folds;
+        const h = rib.h * (0.75 + 0.35 * folds);
+        bgCtx.drawImage(rib.ray, x, hem - h, colW, h);
+      }
+    }
+
+    // Fade out toward the page header so the curtains never end in a hard line
+    const fade = bgCtx.createLinearGradient(0, 44, 0, 150);
+    fade.addColorStop(0, "rgba(0, 0, 0, 1)");
+    fade.addColorStop(1, "rgba(0, 0, 0, 0)");
+    bgCtx.globalCompositeOperation = "destination-out";
+    bgCtx.globalAlpha = 1;
+    bgCtx.fillStyle = fade;
+    bgCtx.fillRect(0, 0, bgW, 150);
     bgCtx.restore();
+  }
+
+  // Tiny glints fixed to the snow surface that catch the light now and then
+  function drawSparkles(timeSec) {
+    const glint = (x, top, depth, i) => {
+      const seed = Math.abs(Math.sin(i * 127.1 + 11.7) * 43758.5453) % 1;
+      const inset = 2 + seed * 9;
+      if (depth < inset + 1) return;
+      const wave = Math.sin(timeSec * (0.7 + seed * 1.1) + seed * 40);
+      const a = reduceMotion ? seed * 0.35 : Math.pow(Math.max(0, wave), 14);
+      if (a < 0.04) return;
+      const y = top + inset;
+      const size = 1.2 + seed * 1.6;
+      bgCtx.globalAlpha = a * 0.95;
+      bgCtx.fillStyle = seed > 0.5 ? "#ffffff" : "#8fc0ff";
+      bgCtx.beginPath();
+      bgCtx.moveTo(x, y - size);
+      bgCtx.quadraticCurveTo(x, y, x + size, y);
+      bgCtx.quadraticCurveTo(x, y, x, y + size);
+      bgCtx.quadraticCurveTo(x, y, x - size, y);
+      bgCtx.quadraticCurveTo(x, y, x, y - size);
+      bgCtx.fill();
+    };
+    if (bottomSnowMax > 3) {
+      for (let i = 2; i < bottomCols; i += 4) {
+        glint(i * STEP, bgH - bottomHeights[i], bottomHeights[i], i);
+      }
+    }
+    if (dockSnowMax > 3) {
+      for (let i = 4; i < cols - 4; i += 4) {
+        const x = i * STEP;
+        const depth = getDockSnowDepth(x);
+        glint(dockLeft + x, boxTop + getDockCornerDrop(x) - depth, depth, i + 500);
+      }
+    }
+    bgCtx.globalAlpha = 1;
+  }
+
+  function drawGroundShadow(x, y, halfWidth, alpha, flatness = 0.2) {
+    bgCtx.fillStyle = `rgba(20, 28, 48, ${alpha.toFixed(3)})`;
+    for (const k of [1, 0.72]) {
+      bgCtx.beginPath();
+      bgCtx.ellipse(x, y, halfWidth * k, Math.max(1.5, halfWidth * flatness * k), 0, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+  }
+
+  // Shadows shrink and fade as a ball rises, so its height above the ground is readable
+  function drawContactShadows() {
+    for (const b of balls) {
+      if (b.stackBelow) continue;
+      const surfY = getSnowSurfaceY(b.x, b.y);
+      const lift = Math.max(0, surfY - (b.y + b.r));
+      const near = 1 - lift / 110;
+      if (near <= 0) continue;
+      drawGroundShadow(b.x, surfY, b.r * (0.65 + 0.4 * near), 0.26 * near);
+    }
+  }
+
+  // Warm pool of light on the snow in front of the plow, following the snow surface
+  function drawHeadlightGlow(groundY) {
+    const reach = 150;
+    const startX = plow.x + plow.dir * 40;
+    const grad = bgCtx.createLinearGradient(startX, 0, startX + plow.dir * reach, 0);
+    grad.addColorStop(0, "rgba(255, 186, 84, 0.6)");
+    grad.addColorStop(0.4, "rgba(255, 200, 112, 0.34)");
+    grad.addColorStop(1, "rgba(255, 214, 140, 0)");
+    const top = [];
+    for (let d = 0; d <= reach; d += STEP) {
+      const x = startX + plow.dir * d;
+      if (plow.phase === "dock" && (x < dockLeft || x > dockLeft + dockW)) continue;
+      const drop = plow.phase === "dock" ? getDockCornerDrop(x - dockLeft) : 0;
+      top.push([x, getSnowSurfaceY(x, groundY), groundY + drop]);
+    }
+    if (top.length < 2) return;
+    bgCtx.fillStyle = grad;
+    bgCtx.beginPath();
+    top.forEach(([x, y], i) => (i ? bgCtx.lineTo(x, y) : bgCtx.moveTo(x, y)));
+    for (let i = top.length - 1; i >= 0; i--) {
+      bgCtx.lineTo(top[i][0], Math.min(top[i][2], top[i][1] + 22));
+    }
+    bgCtx.closePath();
+    bgCtx.fill();
   }
 
   function drawSnowplow(timeSec) {
@@ -1367,6 +2054,8 @@
       bgCtx.rect(dockLeft, 0, dockW, bgH);
       bgCtx.clip();
     }
+    drawHeadlightGlow(groundY);
+    drawGroundShadow(x + plow.dir * 3, groundY - 0.5, 42, 0.3, 0.06);
     bgCtx.translate(x, groundY);
     if (plow.dir < 0) bgCtx.scale(-1, 1);
 
@@ -1404,7 +2093,7 @@
     bgCtx.roundRect(6, -28, 20, 12, [3, 6, 2, 2]);
     bgCtx.fill();
 
-    const blink = 0.5 + 0.5 * Math.sin(timeSec * 14);
+    const blink = reduceMotion ? 1 : 0.5 + 0.5 * Math.sin(timeSec * 14);
     bgCtx.fillStyle = `rgba(255, 195, 60, ${0.55 + blink * 0.45})`;
     bgCtx.beginPath();
     bgCtx.arc(10, -35, 3.5, 0, Math.PI * 2);
@@ -1446,6 +2135,7 @@
     for (let i = 0; i < bottomCols; i++) {
       if (bottomHeights[i] > maxH) maxH = bottomHeights[i];
     }
+    bottomSnowMax = maxH;
     if (maxH < 0.35) return;
 
     bgCtx.save();
@@ -1469,9 +2159,9 @@
     bgCtx.closePath();
 
     const grad = bgCtx.createLinearGradient(0, bgH - Math.max(40, maxH), 0, bgH);
-    grad.addColorStop(0, "#f4f4f2");
-    grad.addColorStop(0.6, "#e6e7e9");
-    grad.addColorStop(1, "#d0d3d8");
+    grad.addColorStop(0, "#f8faff");
+    grad.addColorStop(0.55, "#e2eaf6");
+    grad.addColorStop(1, "#b4c5de");
     bgCtx.fillStyle = grad;
     bgCtx.fill();
 
@@ -1493,6 +2183,7 @@
     for (let i = 0; i < cols; i++) {
       if (heights[i] > maxH) maxH = heights[i];
     }
+    dockSnowMax = maxH;
     if (maxH < 0.35) return;
 
     dockCtx.save();
@@ -1500,11 +2191,7 @@
 
     const getTopY = (i) => {
       const x = Math.min(dockW, i * STEP);
-      const dEdge = Math.min(x, dockW - x);
-      const t = Math.min(1, Math.max(0, dEdge / 12));
-      const smooth = t * (2 - t);
-      const h = heights[i] * (0.2 + 0.8 * smooth);
-      return dockFlatBottom + getDockCornerDrop(x) - h;
+      return dockFlatBottom + getDockCornerDrop(x) - heights[i] * dockEdgeTaper(x);
     };
 
     // Start at bottom-left curved corner, trace top snow curve, then trace bottom along chat box's rounded top edge
@@ -1532,9 +2219,9 @@
     dockCtx.closePath();
 
     const grad = dockCtx.createLinearGradient(0, dockFlatBottom - 60, 0, dockFlatBottom + dockCornerR);
-    grad.addColorStop(0, "#f4f4f2");
-    grad.addColorStop(0.6, "#e6e7e9");
-    grad.addColorStop(1, "#d0d3d8");
+    grad.addColorStop(0, "#f8faff");
+    grad.addColorStop(0.55, "#e2eaf6");
+    grad.addColorStop(1, "#b4c5de");
     dockCtx.fillStyle = grad;
     dockCtx.fill();
 
@@ -1550,8 +2237,165 @@
     dockCtx.restore();
   }
 
+  function drawSantaHat(b, timeSec) {
+    const grow = b.hatScale || 0;
+    if (grow < 0.02) return;
+    const k = (b.r / 12) * grow;
+    bgCtx.save();
+    bgCtx.translate(b.x, b.y + b.r * 0.12);
+    bgCtx.scale(k, k);
+    const flutter = reduceMotion ? 0 : Math.sin(timeSec * 2.2 + b.id) * 0.6;
+    drawGhostHat(GHOST_OUTFITS[0], b.id % 2 ? 0.95 : -0.95, flutter);
+    bgCtx.restore();
+  }
+
+  function drawSleeves(b, colors) {
+    bgCtx.lineCap = "round";
+    for (const side of [-1, 1]) {
+      const at = (rx, ry) => [b.x + side * b.r * rx, b.y - b.r * ry];
+      bgCtx.strokeStyle = side < 0 ? colors.main : colors.dark;
+      bgCtx.lineWidth = b.r * 0.34;
+      bgCtx.beginPath();
+      bgCtx.moveTo(...at(0.8, 0.06));
+      bgCtx.lineTo(...at(1.18, 0.29));
+      bgCtx.stroke();
+      // Cuff
+      bgCtx.strokeStyle = colors.trim;
+      bgCtx.lineWidth = b.r * 0.16;
+      bgCtx.beginPath();
+      bgCtx.moveTo(...at(1.17, 0.45));
+      bgCtx.lineTo(...at(1.31, 0.2));
+      bgCtx.stroke();
+    }
+  }
+
+  // A coat or a knitted sweater fitted to the round body
+  function drawSnowmanClothes(b, style) {
+    const c = style.colors;
+    const u = b.r;
+    bgCtx.save();
+    bgCtx.beginPath();
+    bgCtx.arc(b.x, b.y, u * 1.02, 0, Math.PI * 2);
+    bgCtx.clip();
+    bgCtx.translate(b.x, b.y);
+
+    const cloth = bgCtx.createRadialGradient(-u * 0.3, -u * 0.35, u * 0.1, 0, 0, u * 1.05);
+    cloth.addColorStop(0, c.main);
+    cloth.addColorStop(0.55, c.main);
+    cloth.addColorStop(1, c.dark);
+    bgCtx.fillStyle = cloth;
+    bgCtx.beginPath();
+    bgCtx.moveTo(-u * 1.1, -u * 1.1);
+    bgCtx.lineTo(u * 1.1, -u * 1.1);
+    bgCtx.lineTo(u * 1.1, u * 0.62);
+    bgCtx.quadraticCurveTo(0, u * 1.0, -u * 1.1, u * 0.62);
+    bgCtx.closePath();
+    bgCtx.fill();
+
+    bgCtx.strokeStyle = c.trim;
+    bgCtx.lineJoin = "round";
+    const curve = (y, width) => {
+      bgCtx.lineWidth = width;
+      bgCtx.beginPath();
+      bgCtx.moveTo(-u * 1.1, u * y);
+      bgCtx.quadraticCurveTo(0, u * (y + 0.38), u * 1.1, u * y);
+      bgCtx.stroke();
+    };
+    curve(0.62, u * 0.17);
+    if (style.clothes === "coat") {
+      bgCtx.lineWidth = u * 0.2;
+      bgCtx.globalAlpha = 0.95;
+      bgCtx.beginPath();
+      bgCtx.moveTo(0, -u);
+      bgCtx.lineTo(0, u * 0.8);
+      bgCtx.stroke();
+    } else {
+      // Nordic zigzag between two thin stripes
+      bgCtx.globalAlpha = 0.9;
+      curve(-0.28, u * 0.06);
+      curve(0.26, u * 0.06);
+      bgCtx.lineWidth = u * 0.08;
+      bgCtx.beginPath();
+      for (let k = -6; k <= 6; k++) {
+        const x = k / 6;
+        const y = 0.18 - 0.19 * x * x + (k % 2 ? 0.1 : -0.1);
+        if (k === -6) bgCtx.moveTo(x * u, y * u);
+        else bgCtx.lineTo(x * u, y * u);
+      }
+      bgCtx.stroke();
+    }
+    bgCtx.restore();
+  }
+
+  // String lights wrapped around the body of the bigger snowmen
+  function drawSnowmanLights(b, index, timeSec) {
+    const u = b.r;
+    const rows = index === 0 ? [-0.3, 0.22] : [0.3];
+    bgCtx.save();
+    bgCtx.lineCap = "round";
+    rows.forEach((row, n) => {
+      const half = Math.sqrt(1 - row * row);
+      bgCtx.strokeStyle = "rgba(38, 70, 52, 0.85)";
+      bgCtx.lineWidth = Math.max(0.8, u * 0.035);
+      bgCtx.beginPath();
+      bgCtx.moveTo(b.x - u * half, b.y + u * row);
+      bgCtx.quadraticCurveTo(b.x, b.y + u * (row + 0.62), b.x + u * half, b.y + u * row);
+      bgCtx.stroke();
+      const count = index === 0 ? 7 : 5;
+      for (let k = 0; k < count; k++) {
+        const t = (k + 0.5) / count;
+        const x = b.x + u * half * (2 * t - 1);
+        const y = b.y + u * (row + 0.62 * 2 * t * (1 - t)) + u * 0.05;
+        const glow = reduceMotion
+          ? 0.85
+          : 0.55 + 0.45 * Math.sin(timeSec * 2.6 + k * 2.1 + n * 1.3 + index + b.id);
+        bgCtx.fillStyle = LIGHT_COLORS[(k + n * 2 + index) % LIGHT_COLORS.length];
+        bgCtx.globalAlpha = 0.4 * glow;
+        bgCtx.beginPath();
+        bgCtx.arc(x, y, u * 0.19, 0, Math.PI * 2);
+        bgCtx.fill();
+        bgCtx.globalAlpha = 0.6 + 0.4 * glow;
+        bgCtx.beginPath();
+        bgCtx.arc(x, y, Math.max(1.2, u * 0.075), 0, Math.PI * 2);
+        bgCtx.fill();
+      }
+    });
+    bgCtx.restore();
+  }
+
+  function drawTopHat(b) {
+    const grow = b.hatScale || 0;
+    if (grow < 0.02) return;
+    const u = b.r;
+    bgCtx.save();
+    bgCtx.translate(b.x + u * 0.1, b.y - u * 0.74);
+    bgCtx.rotate(0.12);
+    bgCtx.scale(grow, grow);
+    const felt = bgCtx.createLinearGradient(-u * 0.55, 0, u * 0.55, 0);
+    felt.addColorStop(0, "#4a5160");
+    felt.addColorStop(0.45, "#343a47");
+    felt.addColorStop(1, "#20242d");
+    bgCtx.fillStyle = felt;
+    bgCtx.beginPath();
+    bgCtx.roundRect(-u * 0.52, -u * 0.92, u * 1.04, u * 0.95, u * 0.1);
+    bgCtx.fill();
+    bgCtx.fillStyle = "#d96540";
+    bgCtx.fillRect(-u * 0.52, -u * 0.27, u * 1.04, u * 0.2);
+    bgCtx.fillStyle = felt;
+    bgCtx.beginPath();
+    bgCtx.roundRect(-u * 0.88, -u * 0.09, u * 1.76, u * 0.18, u * 0.09);
+    bgCtx.fill();
+    // Dusting of snow on the crown
+    bgCtx.fillStyle = "#f4f8ff";
+    bgCtx.beginPath();
+    bgCtx.ellipse(-u * 0.06, -u * 0.92, u * 0.42, u * 0.1, 0, 0, Math.PI * 2);
+    bgCtx.fill();
+    bgCtx.restore();
+  }
+
   function drawBallAndFeatures(b, timeSec) {
-    const { index, length } = getChainInfo(b);
+    const { chain, index, length } = getChainInfo(b);
+    const style = length >= 2 ? snowmanStyle(chain[0]) : null;
     const isSnowman = length >= 2;
     const isTop = index === length - 1;
     const isMid = length >= 3 ? index === length - 2 : index === 0;
@@ -1575,6 +2419,7 @@
       bgCtx.moveTo(b.x + b.r * 1.32, b.y - b.r * 0.4);
       bgCtx.lineTo(b.x + b.r * 1.46, b.y - b.r * 0.72);
       bgCtx.stroke();
+      if (style.clothes) drawSleeves(b, style.colors);
     }
 
     const g = bgCtx.createRadialGradient(
@@ -1586,17 +2431,68 @@
       b.r
     );
     g.addColorStop(0, "#ffffff");
-    g.addColorStop(0.75, "#eef0f2");
-    g.addColorStop(1, "#d5d8de");
+    g.addColorStop(0.6, "#edf2fa");
+    g.addColorStop(1, "#bccbe2");
     bgCtx.fillStyle = g;
     bgCtx.beginPath();
     bgCtx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
     bgCtx.fill();
 
+    // Soft surface dents turn with the ball so it visibly rolls
+    if (!isSnowman) {
+      const rot = b.rot || 0;
+      bgCtx.fillStyle = "rgba(150, 158, 172, 0.28)";
+      for (const [angle, reach, size] of [[0.4, 0.55, 0.13], [2.3, 0.42, 0.17], [4.1, 0.62, 0.1]]) {
+        bgCtx.beginPath();
+        bgCtx.arc(
+          b.x + Math.cos(rot + angle) * b.r * reach,
+          b.y + Math.sin(rot + angle) * b.r * reach,
+          b.r * size,
+          0,
+          Math.PI * 2
+        );
+        bgCtx.fill();
+      }
+    }
+
+    if (isSnowman && isMid && style.clothes) drawSnowmanClothes(b, style);
+    if (isSnowman && !isTop && style.lights) drawSnowmanLights(b, index, timeSec);
+
+    if (isSnowman && !isTop) {
+      // Soft shade where the ball above rests on this one
+      const above = b.stackAbove;
+      bgCtx.save();
+      bgCtx.beginPath();
+      bgCtx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      bgCtx.clip();
+      bgCtx.fillStyle = "rgba(52, 74, 120, 0.2)";
+      bgCtx.beginPath();
+      bgCtx.arc(above.x, above.y + above.r * 0.16, above.r * 1.02, 0, Math.PI * 2);
+      bgCtx.fill();
+      bgCtx.restore();
+    }
+
+    if (isSnowman && isMid) {
+      // Coal buttons
+      for (const [bx, by] of [[0.02, -0.08], [-0.02, 0.26], [0.03, 0.6]]) {
+        const cx = b.x + b.r * bx;
+        const cy = b.y + b.r * by;
+        const size = Math.max(1.1, b.r * 0.085);
+        bgCtx.fillStyle = style.clothes ? "#f2c14e" : "#23262c";
+        bgCtx.beginPath();
+        bgCtx.arc(cx, cy, size, 0, Math.PI * 2);
+        bgCtx.fill();
+        bgCtx.fillStyle = "rgba(255, 255, 255, 0.45)";
+        bgCtx.beginPath();
+        bgCtx.arc(cx - size * 0.3, cy - size * 0.35, size * 0.28, 0, Math.PI * 2);
+        bgCtx.fill();
+      }
+    }
+
     if (length >= 3 && isTop) {
       const neckY = b.y + b.r * 0.82;
-      const flutter = Math.sin(timeSec * 2.6 + b.id) * 2.0 * scale;
-      bgCtx.fillStyle = "#d96540";
+      const flutter = reduceMotion ? 0 : Math.sin(timeSec * 2.6 + b.id) * 2.0 * scale;
+      bgCtx.fillStyle = style.clothes ? style.colors.trim : "#d96540";
       bgCtx.beginPath();
       bgCtx.roundRect(
         b.x - b.r * 0.9,
@@ -1645,49 +2541,78 @@
       bgCtx.lineTo(noseBaseX, noseBaseY + b.r * 0.14);
       bgCtx.closePath();
       bgCtx.fill();
+      if (style.hat === "santa") drawSantaHat(b, timeSec);
+      else drawTopHat(b);
     }
   }
 
+  // The loop sleeps once everything has settled; any interaction wakes it
+  let loopRunning = false;
+  let idleLeft = 0;
+  function wake() {
+    idleLeft = 4;
+    if (loopRunning) return;
+    loopRunning = true;
+    lastTime = performance.now();
+    requestAnimationFrame(render);
+  }
+
+  function isBusy() {
+    return (
+      snowEnabled ||
+      snowAlpha > 0.01 ||
+      auroraEnabled ||
+      auroraAlpha > 0.01 ||
+      plow.active ||
+      plow.sweepLeft > 0 ||
+      scrapingFloor ||
+      balls.length > 0 ||
+      trees.length > 0 ||
+      ghosts.length > 0 ||
+      snowClods.length > 0 ||
+      sparks.length > 0
+    );
+  }
+
   function render(now) {
-    const dt = Math.min(0.04, (now - lastTime) / 1000);
+    const dt = Math.max(0, Math.min(0.04, (now - lastTime) / 1000));
     lastTime = now;
     const timeSec = now / 1000;
 
-    wind += (targetWind - wind) * Math.min(1, dt * 3);
+    wind += ((reduceMotion ? 0 : targetWind) - wind) * Math.min(1, dt * 3);
     const targetAurora = auroraEnabled ? 1 : 0;
     auroraAlpha += (targetAurora - auroraAlpha) * Math.min(1, dt * 3.5);
+
+    const targetSnow = snowEnabled ? 1 : 0;
+    snowAlpha += (targetSnow - snowAlpha) * Math.min(1, dt * 3.5);
 
     bgCtx.clearRect(0, 0, bgW, bgH);
     dockCtx.clearRect(0, 0, dockW, dockH);
 
-    drawAurora(timeSec);
+    drawAurora(reduceMotion ? 0 : timeSec);
 
-    if (snowEnabled || plow.active || sparks.length > 0) {
-      updatePhysics(dt);
-    }
+    updatePhysics(dt);
 
-    if (snowEnabled) {
+    if (snowAlpha > 0.01) {
       for (const f of flakes) {
         f.y += f.vy * dt;
         f.x +=
-          (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
+          (f.vx + wind * (0.4 + f.depth * 0.8) + (reduceMotion ? 0 : Math.sin(timeSec * f.freq + f.phase) * f.amp)) * dt;
 
         // Build snow up on dock floor and bottom of the screen only where flakes land
-        if (!plow.active) {
-          if (
-            f.x >= dockLeft &&
-            f.x <= dockLeft + dockW &&
-            f.y >= getSnowSurfaceY(f.x, f.y) &&
-            f.y <= dockTop + dockH + 8
-          ) {
-            depositSnowAt(f.x, Math.max(7, f.r * 4.2), 0.55 + f.r * 0.35, f.y);
-            f.y = -6;
-            f.x = Math.random() * bgW;
-          } else if (f.y >= getBottomSnowSurfaceY(f.x)) {
-            depositSnowAt(f.x, Math.max(7, f.r * 4.2), 0.55 + f.r * 0.35, bgH);
-            f.y = -6;
-            f.x = Math.random() * bgW;
+        const overBox = f.x >= dockLeft && f.x <= dockLeft + dockW;
+        const landed = overBox
+          ? f.y < boxBottom && f.y >= getSnowSurfaceY(f.x, boxTop)
+          : false;
+        if (landed || f.y >= getBottomSnowSurfaceY(f.x)) {
+          // Flakes that drift into the side of the box, or land while the plow works, just melt
+          const melts = plow.active || !snowEnabled ||
+            (landed && f.y > boxTop + getDockCornerDrop(f.x - dockLeft) + 4);
+          if (!melts) {
+            depositSnowAt(f.x, Math.max(7, f.r * 4.2), 0.55 + f.r * 0.35, landed ? boxTop : bgH);
           }
+          f.y = -6;
+          f.x = Math.random() * bgW;
         }
 
         if (f.y > bgH + 6) {
@@ -1697,21 +2622,20 @@
         if (f.x > bgW + 8) f.x = -8;
         if (f.x < -8) f.x = bgW + 8;
 
-        bgCtx.fillStyle = "rgba(245, 247, 250, " + f.alpha + ")";
-        bgCtx.beginPath();
-        bgCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-        bgCtx.fill();
+        if (f.depth < FRONT_DEPTH) drawFlake(f);
       }
     }
 
     drawSnowbank();
+    updateTrees(dt);
+    for (const t of trees) drawTree(t, timeSec);
     drawBottomSnowbank();
+    drawSparkles(timeSec);
+    drawContactShadows();
 
-    if (snowEnabled || plow.active) {
-      const ordered = [...balls].sort((a, b) => b.y - a.y);
-      for (const b of ordered) {
-        drawBallAndFeatures(b, timeSec);
-      }
+    const ordered = [...balls].sort((a, b) => b.y - a.y);
+    for (const b of ordered) {
+      drawBallAndFeatures(b, timeSec);
     }
 
     for (const c of snowClods) {
@@ -1724,6 +2648,13 @@
     drawSnowplow(timeSec);
     drawGhosts(timeSec);
 
+    // Nearest flakes pass in front of the scene
+    if (snowAlpha > 0.01) {
+      for (const f of flakes) {
+        if (f.depth >= FRONT_DEPTH) drawFlake(f);
+      }
+    }
+
     for (const s of sparks) {
       const a = Math.max(0, Math.min(1, s.life / s.maxLife));
       bgCtx.fillStyle = `rgba(255, 255, 255, ${a.toFixed(3)})`;
@@ -1732,29 +2663,49 @@
       bgCtx.fill();
     }
 
-    requestAnimationFrame(render);
+    if (isBusy()) idleLeft = 4;
+    else idleLeft -= dt;
+    if (idleLeft > 0) {
+      requestAnimationFrame(render);
+    } else {
+      loopRunning = false;
+    }
+  }
+
+  // Switching off stops the snowfall and sends ghosts home; snow already on the ground stays
+  // (the plow clears it) and anything in the air finishes falling
+  function setSnow(on) {
+    snowEnabled = on;
+    if (!on) {
+      for (const g of ghosts) {
+        if (g.phase !== "leave") ghostLeave(g);
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-label", on ? "Turn snow off" : "Turn snow on");
+      toggleBtn.setAttribute("aria-pressed", String(on));
+    }
+    wake();
   }
 
   if (toggleBtn) {
-    toggleBtn.addEventListener("click", () => {
-      snowEnabled = !snowEnabled;
-      toggleBtn.setAttribute(
-        "aria-label",
-        snowEnabled ? "Turn snow off" : "Turn snow on"
-      );
-      toggleBtn.setAttribute("aria-pressed", String(snowEnabled));
-    });
+    toggleBtn.addEventListener("click", () => setSnow(!snowEnabled));
   }
 
   if (auroraBtn) {
     auroraBtn.addEventListener("click", () => {
       auroraEnabled = !auroraEnabled;
       auroraBtn.setAttribute("aria-pressed", String(auroraEnabled));
+      wake();
     });
   }
 
   if (snowplowBtn) {
     snowplowBtn.addEventListener("click", startSnowplow);
+  }
+
+  if (treeBtn) {
+    treeBtn.addEventListener("click", addTree);
   }
 
   const chatInput = document.querySelector('[data-testid="chat-input"]');
@@ -1778,24 +2729,177 @@
   }
 
   const ghosts = [];
+  // Narrow screens have room for fewer ghosts at a time
+  function maxGhosts() {
+    const room = dockW + (isBottomRoomy() ? bgW : 0);
+    return Math.max(2, Math.min(6, Math.floor(room / 105)));
+  }
 
-  function isNearOtherGhost(x, onBottom, self) {
-    for (const other of ghosts) {
-      if (other === self || other.phase === "leave") continue;
-      if (other.rollFloorBottom === onBottom && Math.abs(other.rollGoalX - x) < 42) {
-        return true;
+  // Ghosts take turns wearing a Santa suit and an elf suit
+  const GHOST_OUTFITS = [
+    { main: "#d63a3a", dark: "#a82430", trim: "#ffffff", belt: "#26262b", tip: "#ffffff" },
+    { main: "#2f9358", dark: "#1d6b42", trim: "#e5484d", belt: "#7a3f22", tip: "#ffd166" }
+  ];
+  let nextOutfit = 0;
+
+  // Ghosts only build on the bottom floor when a snowman fits between it and the chat box
+  function isBottomRoomy() {
+    return bgH - boxBottom > 130;
+  }
+
+  function ghostParent(g) {
+    if (g.stage === "top" && g.midBall && balls.indexOf(g.midBall) !== -1) return g.midBall;
+    if (g.stage !== "base" && g.baseBall && balls.indexOf(g.baseBall) !== -1) return g.baseBall;
+    return null;
+  }
+
+  // Largest ball the current stage can carry without making the snowman top-heavy
+  function ghostMaxR(g) {
+    const parent = ghostParent(g);
+    return parent ? parent.r * 0.85 : Math.max(24, Math.min(34, g.rBase * 1.2));
+  }
+
+  function ghostTargetR(g) {
+    const want = g.rBase * (g.stage === "base" ? 1 : g.stage === "mid" ? 0.74 : 0.54);
+    return Math.min(want, ghostMaxR(g) * 0.95);
+  }
+
+  // Keep a ghost's rolling target on the floor it is working on
+  function clampRollGoal(g) {
+    const minX = g.rollFloorBottom ? 24 : dockLeft + 18;
+    const maxX = g.rollFloorBottom ? bgW - 24 : dockLeft + dockW - 18;
+    g.rollGoalX = Math.max(minX, Math.min(maxX, g.rollGoalX));
+  }
+
+  function ghostDrop(g) {
+    if (g.activeBall) {
+      g.activeBall.grabbed = false;
+      g.activeBall.ghostHeld = false;
+      g.activeBall = null;
+    }
+    if (g.claimBall) {
+      g.claimBall._claimedByGhost = null;
+      g.claimBall = null;
+    }
+  }
+
+  function ghostLeave(g) {
+    ghostDrop(g);
+    g.phase = "leave";
+    g.t = 0;
+  }
+
+  // Every ghost cruises at its own height, so ghosts crossing the scene pass over each other
+  function cruiseHeight(g) {
+    const room = g.y > boxBottom && isBottomRoomy() ? bgH - boxBottom : boxTop;
+    return Math.min(78 + g.lane * 34, Math.max(90, room - 60 + g.lane * 4));
+  }
+
+  // Altitude above the destination: full height when far away, gliding down on approach
+  function glideOffset(g, dx) {
+    return Math.min(cruiseHeight(g), Math.max(0, Math.abs(dx) - 4) * 0.9);
+  }
+
+  function ghostWorkGap(onBottom) {
+    return onBottom ? 95 : Math.min(95, dockW / 5);
+  }
+
+  // Things on a floor that a ghost has to stay clear of: other ghosts at work and finished balls
+  function ghostObstacles(self, onBottom) {
+    const list = [];
+    // The longer a ghost has been waiting for a spot, the closer it will work to others
+    const patience = self ? Math.max(0.35, 1 - (self.waited || 0) / 9) : 1;
+    const gap = ghostWorkGap(onBottom) * patience;
+    for (const o of ghosts) {
+      if (o === self || o.phase === "leave") continue;
+      const b = o.activeBall;
+      if (o.phase === "roll_snow" && b && o.rollFloorBottom === onBottom) {
+        list.push({ x: b.x, reach: gap, ghost: o, r: b.r });
+      }
+      const heading =
+        o.phase === "seek_snow" || o.phase === "carry_to_snow"
+          ? { x: o.rollGoalX, onBottom: o.rollFloorBottom }
+          : o.phase === "pick_loose" && o.claimBall
+            ? { x: o.claimBall.x, onBottom: !isOverDockSurface(o.claimBall.x, o.claimBall.y) }
+            : o.phase === "carry_home"
+              ? { x: o.targetX, onBottom: o.onBottom }
+              : null;
+      if (heading && heading.onBottom === onBottom) {
+        list.push({ x: heading.x, reach: gap, ghost: o, incoming: true, r: 6 });
       }
     }
-    return false;
+    for (const b of balls) {
+      if (b.ghostHeld || b.stackBelow) continue;
+      if (!isOverDockSurface(b.x, b.y) !== onBottom) continue;
+      const inUse = b.stackAbove || ghosts.some((o) => o.baseBall === b || o.midBall === b);
+      if (inUse) list.push({ x: b.x, reach: b.r + 8 + 20 * patience, r: b.r });
+    }
+    return list;
+  }
+
+  // Someone is working on the landing spot: stay up in the air until it is free
+  function mustHold(g, x, onBottom) {
+    if (g.t > 6) return false;
+    return ghosts.some(
+      (o) =>
+        o !== g &&
+        o.phase === "roll_snow" &&
+        o.activeBall &&
+        o.rollFloorBottom === onBottom &&
+        Math.abs(o.activeBall.x - x) < 62
+    );
+  }
+
+  // Fly toward a point with a speed limit, holding high above it while it is occupied
+  function flyGhost(g, destX, destY, hold, dt) {
+    const dx = destX - g.x;
+    const lift = hold ? cruiseHeight(g) : glideOffset(g, dx);
+    const dy = destY - lift - g.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 0.01) {
+      const step = Math.min(dist * Math.min(1, dt * 7), 380 * dt);
+      g.x += (dx / dist) * step;
+      g.y += (dy / dist) * step;
+    }
+    if (Math.abs(dx) > 3) g.dir = dx > 0 ? 1 : -1;
+    return hold ? Infinity : Math.hypot(destX - g.x, destY - g.y);
+  }
+
+  // The ghost trails its ball and eases around it instead of snapping from side to side
+  function followBall(g, b, back, up, dt) {
+    const ease = Math.min(1, dt * 11);
+    g.x += (b.x - g.dir * back - g.x) * ease;
+    g.y += (b.y - up - g.y) * Math.min(1, dt * 18);
+  }
+
+  // How much snow a ball would gather around a column: the patch counts, not one tall peak
+  function patchDepth(arr, len, i) {
+    let total = 0;
+    for (let k = -12; k <= 12; k += 2) {
+      const j = i + k;
+      if (j >= 0 && j < len) total += Math.max(0, arr[j] - MIN_ROLL_SNOW);
+    }
+    return total / 13;
   }
 
   function findSnowiestSpot(preferBottom, self) {
+    const useBottom = isBottomRoomy();
+    if (!useBottom) preferBottom = false;
+    const dockBlocks = ghostObstacles(self, false);
+    const bottomBlocks = useBottom ? ghostObstacles(self, true) : [];
+    // Prefer good snow close by over slightly deeper snow far away
+    const nearness = (x) => (self ? 1 / (1 + Math.abs(self.x - x) / 260) : 1);
+    const isBlocked = (list, x) => list.some((o) => Math.abs(o.x - x) < o.reach);
+
     let bestDockX = dockLeft + dockW * 0.5;
     let bestDockH = 0;
+    let bestDockPatch = 0;
     for (let i = 2; i < cols - 2; i++) {
       const cx = dockLeft + i * STEP;
-      const score = heights[i] - (isNearOtherGhost(cx, false, self) ? heights[i] * 0.65 : 0);
-      if (heights[i] >= 2.2 && score > bestDockH) {
+      if (heights[i] < 2.2) continue;
+      const patch = patchDepth(heights, cols, i) * nearness(cx);
+      if (patch > bestDockPatch && !isBlocked(dockBlocks, cx)) {
+        bestDockPatch = patch;
         bestDockH = heights[i];
         bestDockX = cx;
       }
@@ -1803,10 +2907,13 @@
 
     let bestBotX = bgW * 0.5;
     let bestBotH = 0;
-    for (let i = 4; i < bottomCols - 4; i++) {
+    let bestBotPatch = 0;
+    for (let i = 4; useBottom && i < bottomCols - 4; i++) {
       const cx = i * STEP;
-      const score = bottomHeights[i] - (isNearOtherGhost(cx, true, self) ? bottomHeights[i] * 0.65 : 0);
-      if (bottomHeights[i] >= 2.2 && score > bestBotH) {
+      if (bottomHeights[i] < 2.2) continue;
+      const patch = patchDepth(bottomHeights, bottomCols, i) * nearness(cx);
+      if (patch > bestBotPatch && !isBlocked(bottomBlocks, cx)) {
+        bestBotPatch = patch;
         bestBotH = bottomHeights[i];
         bestBotX = cx;
       }
@@ -1836,6 +2943,9 @@
         if (other.onBottom === onBottom) {
           nearest = Math.min(nearest, Math.abs(other.targetX - cand));
         }
+      }
+      for (const t of trees) {
+        if (t.y === null && t.onDock !== onBottom) nearest = Math.min(nearest, Math.abs(t.x - cand));
       }
       // Also avoid already-built snowmen so ghosts never build on top of or destroy existing snowmen
       for (const b of balls) {
@@ -1877,7 +2987,7 @@
         }
       }
       if (inUse) continue;
-      if (b.r > Math.max(26, g.targetR * 1.25)) continue;
+      if (b.r > ghostMaxR(g)) continue;
       const d = Math.hypot(b.x - g.x, b.y - g.y);
       if (d < bestDist) {
         bestDist = d;
@@ -1887,20 +2997,70 @@
     return best;
   }
 
+  // Snowman designs, handed out in turn so sizes and looks stay mixed
+  const SNOWMAN_DESIGNS = [
+    { r: 28, tiers: 3, lights: true, hat: "top" },
+    { r: 14, tiers: 2, hat: "santa" },
+    { r: 19, tiers: 3, clothes: "coat", hat: "santa" },
+    { r: 26, tiers: 2, clothes: "sweater", lights: true, hat: "top" },
+    { r: 15, tiers: 3, hat: "top" },
+    { r: 29, tiers: 3, clothes: "coat", lights: true, hat: "santa" },
+    { r: 20, tiers: 2, clothes: "sweater", hat: "santa" },
+    { r: 27, tiers: 3, clothes: "sweater", hat: "top" }
+  ];
+  const CLOTHES_COLORS = [
+    { main: "#cf3b3b", dark: "#9c2230", trim: "#ffffff" },
+    { main: "#2f8f58", dark: "#1c643e", trim: "#fff1d0" },
+    { main: "#3a6fc4", dark: "#274c90", trim: "#ffffff" },
+    { main: "#8a4fb5", dark: "#61348a", trim: "#ffe2a8" }
+  ];
+  let nextDesign = Math.floor(Math.random() * SNOWMAN_DESIGNS.length);
+  let nextColor = Math.floor(Math.random() * CLOTHES_COLORS.length);
+
+  function makeSnowmanStyle(design) {
+    return {
+      clothes: design.clothes || null,
+      lights: !!design.lights,
+      hat: design.hat,
+      colors: CLOTHES_COLORS[nextColor++ % CLOTHES_COLORS.length]
+    };
+  }
+
+  // Snowmen stacked by hand get a look too; only big ones can have lights
+  function snowmanStyle(base) {
+    if (!base.style) {
+      const roll = Math.random();
+      base.style = makeSnowmanStyle({
+        clothes: roll < 0.35 ? "coat" : roll < 0.6 ? "sweater" : null,
+        lights: base.r >= 22 && Math.random() < 0.6,
+        hat: Math.random() < 0.5 ? "top" : "santa"
+      });
+    }
+    return base.style;
+  }
+
   function spawnGhostBuilder() {
-    const onBottom = Math.random() < 0.38;
+    if (ghosts.length >= maxGhosts()) return;
+    const onBottom = isBottomRoomy() && Math.random() < 0.38;
     const targetX = pickFreeTargetX(onBottom);
-    const tiers = Math.random() > 0.35 ? 3 : 2;
-    const rBase = 17 + Math.random() * 4;
+    const design = SNOWMAN_DESIGNS[nextDesign++ % SNOWMAN_DESIGNS.length];
+    const tiers = design.tiers;
+    const rBase = design.r + (Math.random() - 0.5) * 2;
     const spot = findSnowiestSpot(onBottom, null);
+    let lane = 0;
+    while (ghosts.some((o) => o.lane === lane)) lane++;
 
     const g = {
-      x: bgW - 45 + (Math.random() - 0.5) * 40,
-      y: 34 + Math.random() * 24,
+      lane,
+      x: bgW - 45 - lane * 38,
+      y: 40 + Math.random() * 12,
       targetX,
       onBottom,
       tiers,
       rBase,
+      style: makeSnowmanStyle(design),
+      outfit: GHOST_OUTFITS[nextOutfit++ % GHOST_OUTFITS.length],
+      hatSway: 0,
       stage: "base",
       phase: spot.h >= 2.2 ? "seek_snow" : "fly_in",
       t: 0,
@@ -1922,26 +3082,30 @@
       g.phase = "pick_loose";
     }
     ghosts.push(g);
+    setButtonBusy(ghostBtn, ghosts.length >= maxGhosts());
+    wake();
   }
 
   function updateGhosts(dt) {
     for (let i = ghosts.length - 1; i >= 0; i--) {
       const g = ghosts[i];
       g.t += dt;
+      // The hat tip trails behind the direction of travel
+      g.waited =
+        g.phase === "wait_snow" || g.phase === "scout"
+          ? (g.waited || 0) + dt
+          : Math.max(0, (g.waited || 0) - (g.phase === "roll_snow" ? dt : 0));
+      g.hatSway += (-(g.dir || 1) - g.hatSway) * Math.min(1, dt * 7);
 
       if (plow.active && g.phase !== "leave") {
-        g.phase = "leave";
-        g.t = 0;
-        if (g.claimBall) {
-          g.claimBall._claimedByGhost = null;
-          g.claimBall = null;
-        }
-        if (g.activeBall) {
-          g.activeBall.grabbed = false;
-          g.activeBall.ghostHeld = false;
-        }
+        ghostLeave(g);
+      }
+      // The snowman being built was destroyed: nothing left to finish
+      if (g.stage !== "base" && g.phase !== "leave" && !ghostParent(g)) {
+        ghostLeave(g);
       }
 
+      clampRollGoal(g);
       const homeSurfY = g.onBottom
         ? getBottomSnowSurfaceY(g.targetX)
         : getSnowSurfaceY(g.targetX, dockTop + dockFlatBottom);
@@ -1950,9 +3114,7 @@
         const dur = 0.45;
         const p = Math.min(1, g.t / dur);
         g.alpha = Math.min(0.92, p * 2.4);
-        g.dir = g.targetX >= g.x ? 1 : -1;
-        g.x += (g.targetX - g.x) * Math.min(1, dt * 7);
-        g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 7);
+        flyGhost(g, g.targetX, homeSurfY - 14, true, dt);
         const loose = findLooseBallForGhost(g);
         if (loose) {
           loose._claimedByGhost = g;
@@ -1979,12 +3141,8 @@
           g.t = 0;
           continue;
         }
-        const dx = target.x - g.x;
-        const dy = target.y - 12 - g.y;
-        g.dir = dx >= 0 ? 1 : -1;
-        g.x += dx * Math.min(1, dt * 7);
-        g.y += dy * Math.min(1, dt * 7);
-        if (Math.hypot(dx, dy) < 22) {
+        const hold = mustHold(g, target.x, !isOverDockSurface(target.x, target.y));
+        if (flyGhost(g, target.x, target.y - 12, hold, dt) < 14) {
           target._claimedByGhost = null;
           g.claimBall = null;
           target.grabbed = true;
@@ -1992,23 +3150,14 @@
           g.activeBall = target;
           g.rollFloorBottom = !isOverDockSurface(target.x, target.y + target.r);
           g.rollGoalX = target.x;
-          if (target.r >= g.targetR) {
-            g.phase = "carry_home";
-          } else {
-            g.phase = "roll_snow";
-          }
+          g.phase = target.r >= g.targetR ? "carry_home" : "carry_to_snow";
           g.t = 0;
         }
       } else if (g.phase === "wait_snow") {
         // Check for existing loose snowballs first before rolling a new one
         const loose = findLooseBallForGhost(g);
         if (loose) {
-          g.targetR =
-            g.stage === "base"
-              ? g.rBase
-              : g.stage === "mid"
-                ? g.rBase * 0.74
-                : g.rBase * 0.54;
+          g.targetR = ghostTargetR(g);
           loose._claimedByGhost = g;
           g.claimBall = loose;
           g.phase = "pick_loose";
@@ -2016,18 +3165,12 @@
           continue;
         }
         // Hover at home position until there is snow on the floor to roll
-        g.x += (g.targetX - g.x) * Math.min(1, dt * 5);
-        g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 5);
+        flyGhost(g, g.targetX, homeSurfY - 14, true, dt);
         const spot = findSnowiestSpot(g.onBottom, g);
         if (spot.h >= 2.2) {
           g.rollFloorBottom = spot.onBottom;
           g.rollGoalX = spot.x;
-          g.targetR =
-            g.stage === "base"
-              ? g.rBase
-              : g.stage === "mid"
-                ? g.rBase * 0.74
-                : g.rBase * 0.54;
+          g.targetR = ghostTargetR(g);
           g.phase = "seek_snow";
           g.t = 0;
         }
@@ -2045,13 +3188,14 @@
         const spotSurfY = g.rollFloorBottom
           ? getBottomSnowSurfaceY(g.rollGoalX)
           : getSnowSurfaceY(g.rollGoalX, dockTop + dockFlatBottom);
-        const dx = g.rollGoalX - g.x;
-        const dy = spotSurfY - 18 - g.y;
-        g.dir = dx >= 0 ? 1 : -1;
-        const move = Math.min(1, dt * 6);
-        g.x += dx * move;
-        g.y += dy * move;
-        if (Math.hypot(dx, dy) < 18) {
+        const hold = mustHold(g, g.rollGoalX, g.rollFloorBottom);
+        if (hold && g.t > 1.2) {
+          // Taken by someone else: choose another area
+          g.phase = "wait_snow";
+          g.t = 0;
+          continue;
+        }
+        if (flyGhost(g, g.rollGoalX, spotSurfY - 18, hold, dt) < 14) {
           const b = createBall(g.rollGoalX, spotSurfY - 5.5, 5.5);
           b.grabbed = true;
           b.ghostHeld = true;
@@ -2059,6 +3203,59 @@
           g.phase = "roll_snow";
           g.t = 0;
           emitSparks(g.rollGoalX, spotSurfY, 0, -22, 4);
+        }
+      } else if (g.phase === "scout") {
+        // Rise with the ball, look left and right, then head for the snowiest area on either floor
+        const b = g.activeBall;
+        if (!b || balls.indexOf(b) === -1) {
+          g.phase = "wait_snow";
+          g.t = 0;
+          continue;
+        }
+        const hoverY = ballRestY(b.x, b.r, !g.rollFloorBottom) - cruiseHeight(g);
+        b.y += (hoverY - b.y) * Math.min(1, dt * 6);
+        g.dir = Math.sin(g.t * 9) >= 0 ? 1 : -1;
+        g.x += (b.x - g.x) * Math.min(1, dt * 8);
+        g.y += (b.y - b.r - 8 - g.y) * Math.min(1, dt * 14);
+        if (g.t > 0.55) {
+          const spot = findSnowiestSpot(g.rollFloorBottom, g);
+          // Keeps hovering here until some snow has settled
+          if (spot.h >= 2.2) {
+            g.rollFloorBottom = spot.onBottom;
+            g.rollGoalX = spot.x;
+            g.phase = "carry_to_snow";
+            g.t = 0;
+          }
+        }
+      } else if (g.phase === "carry_to_snow") {
+        // Carry the ball through the air to the next snowy spot, which may be on the other floor
+        const b = g.activeBall;
+        if (!b || balls.indexOf(b) === -1) {
+          g.phase = "wait_snow";
+          g.t = 0;
+          continue;
+        }
+        const dx = g.rollGoalX - b.x;
+        // Stay airborne on the way and come down close to the landing spot
+        const hold = mustHold(g, g.rollGoalX, g.rollFloorBottom);
+        if (hold && g.t > 1.2) {
+          g.phase = "scout";
+          g.t = 0;
+          continue;
+        }
+        const glide = hold ? cruiseHeight(g) : glideOffset(g, dx);
+        const dy = ballRestY(g.rollGoalX, b.r, !g.rollFloorBottom) - glide - b.y;
+        const dist = Math.hypot(dx, dy);
+        const step = Math.min(dist, 300 * dt);
+        if (dist > 0.01) {
+          b.x += (dx / dist) * step;
+          b.y += (dy / dist) * step;
+        }
+        if (Math.abs(dx) > 2) g.dir = dx > 0 ? 1 : -1;
+        followBall(g, b, 12, 16, dt);
+        if (!hold && Math.abs(dx) < 2 && dist - step < 1) {
+          g.phase = "roll_snow";
+          g.t = 0;
         }
       } else if (g.phase === "roll_snow") {
         const b = g.activeBall;
@@ -2068,17 +3265,76 @@
           continue;
         }
 
+        // Bare floor: the ball has stopped gathering snow, so fly up and look for a better area
+        const ballArea = Math.PI * b.r * b.r;
+        if (g.t <= dt * 1.5) {
+          g.gainT = 0;
+          g.gainArea = ballArea;
+          g.turnedAt = -1;
+        }
+        g.gainT += dt;
+        if (g.gainT >= 0.4) {
+          if (ballArea - g.gainArea < 40 * g.gainT) {
+            g.phase = "scout";
+            g.t = 0;
+            continue;
+          }
+          g.gainT = 0;
+          g.gainArea = ballArea;
+        }
+
+        // Boxed in for too long: carry the ball to a clear spot and try there
+        if (g.t > 10) {
+          g.rollGoalX = pickFreeTargetX(g.rollFloorBottom);
+          g.phase = "carry_to_snow";
+          g.t = 0;
+          continue;
+        }
+
         // Roll across the snowy floor, steering toward snowiest areas until targetR is reached
         const minX = g.rollFloorBottom ? 24 : dockLeft + 18;
         const maxX = g.rollFloorBottom ? bgW - 24 : dockLeft + dockW - 18;
         if (Math.abs(g.rollGoalX - b.x) < 12) {
           const spot = findSnowiestSpot(g.rollFloorBottom, g);
-          if (spot.h >= 2.0) {
-            g.rollFloorBottom = spot.onBottom;
+          if (spot.h >= 2.0 && spot.onBottom === g.rollFloorBottom) {
+            // Something stands between here and there: fly over it instead of pushing through
+            const lo = Math.min(b.x, spot.x);
+            const hi = Math.max(b.x, spot.x);
+            if (ghostObstacles(g, g.rollFloorBottom).some((o) => o.x > lo && o.x < hi)) {
+              g.rollGoalX = spot.x;
+              g.phase = "carry_to_snow";
+              g.t = 0;
+              continue;
+            }
             g.rollGoalX = Math.max(minX, Math.min(maxX, spot.x + (Math.random() - 0.5) * 40));
           } else {
             g.rollGoalX = b.x;
           }
+        }
+
+        // Look ahead: turn back before touching anyone, or lift off when both ways are blocked
+        const heading = Math.sign(g.rollGoalX - b.x) || g.dir;
+        let ahead = false;
+        let behind = false;
+        for (const o of ghostObstacles(g, g.rollFloorBottom)) {
+          const d = o.x - b.x;
+          if (o.incoming) continue; // they hold in the air until this spot is free
+          const clear = b.r + o.r + (o.ghost ? 40 : 6);
+          if (Math.abs(d) > clear) continue;
+          if (Math.sign(d) === heading) ahead = true;
+          else behind = true;
+        }
+        if (ahead) {
+          const back = b.x - heading * 95;
+          const roomBehind = back > minX && back < maxX;
+          if (behind || !roomBehind || g.t < (g.turnedAt || 0) + 0.8) {
+            g.phase = "scout";
+            g.t = 0;
+            g.turnedAt = 0;
+            continue;
+          }
+          g.rollGoalX = back;
+          g.turnedAt = g.t;
         }
 
         const dir = Math.sign(g.rollGoalX - b.x);
@@ -2088,17 +3344,12 @@
           b.x = Math.max(minX, Math.min(maxX, b.x + dir * speed * dt));
           g.dir = dir;
         }
-        const curSurfY = g.rollFloorBottom
-          ? getBottomSnowSurfaceY(b.x)
-          : getSnowSurfaceY(b.x, dockTop + dockFlatBottom);
-        b.y = curSurfY - b.r;
+        b.y = ballRestY(b.x, b.r, !g.rollFloorBottom);
         const dist = Math.abs(b.x - prevX);
         if (dist > 0.2) {
           rollAndGrowBall(b, dist, g.dir);
-          b.y =
-            (g.rollFloorBottom
-              ? getBottomSnowSurfaceY(b.x)
-              : getSnowSurfaceY(b.x, dockTop + dockFlatBottom)) - b.r;
+          b.r = Math.min(b.r, ghostMaxR(g));
+          b.y = ballRestY(b.x, b.r, !g.rollFloorBottom);
         }
 
         // If rolling ball hits another snowball on the floor:
@@ -2122,14 +3373,15 @@
               !other.ghostHeld &&
               !other.stackBelow &&
               !other.stackAbove &&
-              !other._claimedByGhost
+              !other._claimedByGhost &&
+              Math.hypot(b.r, other.r) <= ghostMaxR(g)
             ) {
               // Merge/absorb the loose snowball on the floor to grow bigger!
               const combinedArea = Math.PI * b.r * b.r + Math.PI * other.r * other.r;
               b.r = Math.min(34, Math.sqrt(combinedArea / Math.PI));
-              b.y = curSurfY - b.r;
+              b.y = ballRestY(b.x, b.r, !g.rollFloorBottom);
               emitSparks(other.x, other.y, 0, -35, 8, 1.1);
-              balls.splice(k, 1);
+              removeBall(other);
             } else {
               // Never destroy snowmen or in-use balls; reverse and head in the opposite direction
               const awayDir = b.x <= other.x ? -1 : 1;
@@ -2140,8 +3392,7 @@
           }
         }
 
-        g.x = b.x - g.dir * 14;
-        g.y = b.y - 14;
+        followBall(g, b, 14, 14, dt);
 
         if (b.r >= g.targetR) {
           g.phase = "carry_home";
@@ -2160,15 +3411,15 @@
         let parent = null;
 
         if (g.stage === "mid" || g.stage === "top") {
-          parent =
-            g.stage === "top" && g.midBall && balls.indexOf(g.midBall) !== -1
-              ? g.midBall
-              : g.baseBall;
-          if (!parent || balls.indexOf(parent) === -1) {
-            b.grabbed = false;
-            b.ghostHeld = false;
-            g.phase = "leave";
-            g.t = 0;
+          parent = ghostParent(g);
+          // Someone moved or topped the unfinished snowman: put the ball down and leave
+          if (
+            parent.grabbed ||
+            parent.stackAbove ||
+            b.r > parent.r * 0.98 ||
+            getChainInfo(parent).length >= 3
+          ) {
+            ghostLeave(g);
             continue;
           }
           destX = parent.x;
@@ -2176,14 +3427,15 @@
         }
 
         const dx = destX - b.x;
-        const dy = destY - b.y;
-        const dist = Math.hypot(dx, dy);
-        const carrySpeed = 240;
+        const hold = mustHold(g, destX, g.onBottom);
+        const dy = destY - (hold ? cruiseHeight(g) : glideOffset(g, dx)) - b.y;
+        const dist = hold ? Math.max(5, Math.hypot(dx, dy)) : Math.hypot(dx, dy);
+        const carrySpeed = 300;
         if (dist > 4) {
           const step = Math.min(dist, carrySpeed * dt);
           b.x += (dx / dist) * step;
           b.y += (dy / dist) * step;
-          g.dir = dx >= 0 ? 1 : -1;
+          if (Math.abs(dx) > 3) g.dir = dx > 0 ? 1 : -1;
         } else {
           b.x = destX;
           b.y = destY;
@@ -2192,6 +3444,7 @@
 
           if (g.stage === "base") {
             g.baseBall = b;
+            b.style = g.style;
             g.activeBall = null;
             g.stage = g.tiers === 3 ? "mid" : "top";
             g.phase = "wait_snow";
@@ -2200,6 +3453,7 @@
           } else {
             b.stackBelow = parent;
             parent.stackAbove = b;
+            checkWeightStability();
             if (g.stage === "mid") {
               g.midBall = b;
               g.activeBall = null;
@@ -2215,8 +3469,7 @@
             }
           }
         }
-        g.x = b.x - g.dir * 12;
-        g.y = b.y - 16;
+        followBall(g, b, 12, 16, dt);
       } else if (g.phase === "leave") {
         const dur = 0.7;
         const p = Math.min(1, g.t / dur);
@@ -2225,47 +3478,132 @@
         g.alpha = Math.max(0, 0.92 * (1 - p));
         if (p >= 1) {
           ghosts.splice(i, 1);
+          setButtonBusy(ghostBtn, ghosts.length >= maxGhosts());
         }
       }
     }
 
-    // Separate overlapping ghosts: if two ghosts bump into each other, split toward opposite sides
-    const minGhostDist = 34;
+    // Last resort when two ghosts still meet: the one in the air rises and drifts out of the way
     for (let i = 0; i < ghosts.length; i++) {
-      const a = ghosts[i];
-      if (a.phase === "leave") continue;
       for (let j = i + 1; j < ghosts.length; j++) {
+        const a = ghosts[i];
         const b = ghosts[j];
-        if (b.phase === "leave") continue;
+        if (a.phase === "leave" || b.phase === "leave") continue;
+        const reach =
+          38 +
+          (a.activeBall ? a.activeBall.r * 0.7 : 0) +
+          (b.activeBall ? b.activeBall.r * 0.7 : 0);
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy);
-        if (dist < minGhostDist) {
-          const nx = dist > 0.01 ? dx / dist : (i % 2 === 0 ? 1 : -1);
-          const ny = dist > 0.01 ? dy / dist : 0;
-          const push = (minGhostDist - dist) * 0.5;
-          a.x -= nx * push;
-          a.y -= ny * push * 0.5;
-          b.x += nx * push;
-          b.y += ny * push * 0.5;
-
-          // Steer their roll goals toward opposite sides so they spread out
-          const sideSign = nx >= 0 ? 1 : -1;
-          if (a.phase === "roll_snow" || a.phase === "seek_snow") {
-            a.rollGoalX -= sideSign * 28 * dt;
-          }
-          if (b.phase === "roll_snow" || b.phase === "seek_snow") {
-            b.rollGoalX += sideSign * 28 * dt;
-          }
+        if (dist >= reach) continue;
+        const aGround = a.phase === "roll_snow";
+        const bGround = b.phase === "roll_snow";
+        if (aGround && bGround) continue; // handled by turning back while rolling
+        const mover = aGround ? b : bGround ? a : a.lane > b.lane ? a : b;
+        const other = mover === a ? b : a;
+        const side = Math.sign(mover.x - other.x) || (mover.lane % 2 ? 1 : -1);
+        const push = Math.min(1, (reach - dist) / 18);
+        const moveX = side * 150 * push * dt;
+        const moveY = -330 * push * dt;
+        mover.x += moveX;
+        mover.y = Math.max(30, mover.y + moveY);
+        if (mover.activeBall) {
+          mover.activeBall.x += moveX;
+          mover.activeBall.y = Math.max(40, mover.activeBall.y + moveY);
         }
       }
     }
   }
 
+  function traceGhostHem() {
+    bgCtx.lineTo(12, 11);
+    bgCtx.quadraticCurveTo(8, 15, 4, 11);
+    bgCtx.quadraticCurveTo(0, 15, -4, 11);
+    bgCtx.quadraticCurveTo(-8, 15, -12, 11);
+  }
+
+  function drawGhostSuit(o) {
+    const cloth = bgCtx.createLinearGradient(-12, 0, 12, 0);
+    cloth.addColorStop(0, o.main);
+    cloth.addColorStop(1, o.dark);
+    bgCtx.fillStyle = cloth;
+    bgCtx.beginPath();
+    bgCtx.moveTo(-12, 1);
+    bgCtx.quadraticCurveTo(0, 4, 12, 1);
+    traceGhostHem();
+    bgCtx.closePath();
+    bgCtx.fill();
+
+    // Trim along the wavy hem and down the front
+    bgCtx.strokeStyle = o.trim;
+    bgCtx.lineWidth = 2;
+    bgCtx.lineCap = "round";
+    bgCtx.lineJoin = "round";
+    bgCtx.beginPath();
+    bgCtx.moveTo(12, 10.6);
+    traceGhostHem();
+    bgCtx.stroke();
+    bgCtx.lineWidth = 1.6;
+    bgCtx.beginPath();
+    bgCtx.moveTo(0, 3);
+    bgCtx.lineTo(0, 12);
+    bgCtx.stroke();
+
+    // Belt with a gold buckle
+    bgCtx.fillStyle = o.belt;
+    bgCtx.fillRect(-12, 5.6, 24, 2.5);
+    bgCtx.strokeStyle = "#ffd166";
+    bgCtx.lineWidth = 1.1;
+    bgCtx.strokeRect(-2, 5.2, 4, 3.3);
+
+    // Fluffy collar
+    bgCtx.strokeStyle = o.trim;
+    bgCtx.lineWidth = 2.8;
+    bgCtx.beginPath();
+    bgCtx.moveTo(-11.6, 1.2);
+    bgCtx.quadraticCurveTo(0, 4.6, 11.6, 1.2);
+    bgCtx.stroke();
+  }
+
+  function drawGhostHat(o, sway, flutter) {
+    // Drawn leaning right, then mirrored when the tip hangs to the left
+    bgCtx.save();
+    if (sway < 0) bgCtx.scale(-1, 1);
+    sway = Math.abs(sway);
+    const tipX = sway * 13;
+    const tipY = -19 + flutter;
+    const cloth = bgCtx.createLinearGradient(-10, -28, 10, -10);
+    cloth.addColorStop(0, o.main);
+    cloth.addColorStop(1, o.dark);
+    bgCtx.fillStyle = cloth;
+    bgCtx.beginPath();
+    bgCtx.moveTo(-10.5, -11);
+    bgCtx.quadraticCurveTo(-8.5 + sway * 2, -27, sway * 3, -28);
+    bgCtx.quadraticCurveTo(sway * 11, -28, tipX, tipY);
+    bgCtx.quadraticCurveTo(sway * 8, -22, 10.5, -11);
+    bgCtx.closePath();
+    bgCtx.fill();
+
+    bgCtx.strokeStyle = o.trim;
+    bgCtx.lineWidth = 4;
+    bgCtx.lineCap = "round";
+    bgCtx.beginPath();
+    bgCtx.moveTo(-10.5, -10.8);
+    bgCtx.quadraticCurveTo(0, -14, 10.5, -10.8);
+    bgCtx.stroke();
+
+    bgCtx.fillStyle = o.tip;
+    bgCtx.beginPath();
+    bgCtx.arc(tipX, tipY + 1, 3, 0, Math.PI * 2);
+    bgCtx.fill();
+    bgCtx.restore();
+  }
+
   function drawGhosts(timeSec) {
     for (const g of ghosts) {
       if (g.alpha <= 0.01) continue;
-      const bob = Math.sin(timeSec * 5 + g.targetX) * 2.5;
+      const bob = reduceMotion ? 0 : Math.sin(timeSec * 5 + g.targetX) * 2.5;
       bgCtx.save();
       bgCtx.globalAlpha = g.alpha;
       bgCtx.translate(g.x, g.y + bob);
@@ -2274,12 +3612,10 @@
       bgCtx.fillStyle = "rgba(244, 246, 250, 0.92)";
       bgCtx.beginPath();
       bgCtx.arc(0, -4, 12, Math.PI, 0, false);
-      bgCtx.lineTo(12, 11);
-      bgCtx.quadraticCurveTo(8, 15, 4, 11);
-      bgCtx.quadraticCurveTo(0, 15, -4, 11);
-      bgCtx.quadraticCurveTo(-8, 15, -12, 11);
+      traceGhostHem();
       bgCtx.closePath();
       bgCtx.fill();
+      drawGhostSuit(g.outfit);
 
       // Ghost eyes looking toward work
       bgCtx.fillStyle = "#1c1e22";
@@ -2289,6 +3625,19 @@
       bgCtx.arc(3.5 + ex, -4, 1.8, 0, Math.PI * 2);
       bgCtx.fill();
 
+      // Rosy cheeks
+      bgCtx.fillStyle = "rgba(255, 120, 120, 0.4)";
+      bgCtx.beginPath();
+      bgCtx.arc(-6.6 + ex, -1, 1.6, 0, Math.PI * 2);
+      bgCtx.arc(6.6 + ex, -1, 1.6, 0, Math.PI * 2);
+      bgCtx.fill();
+
+      drawGhostHat(
+        g.outfit,
+        g.hatSway,
+        reduceMotion ? 0 : Math.sin(timeSec * 6 + g.targetX) * 1.2
+      );
+
       bgCtx.restore();
     }
   }
@@ -2296,29 +3645,31 @@
   if (ghostBtn) {
     ghostBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      if (!snowEnabled) {
-        snowEnabled = true;
-        if (toggleBtn) {
-          toggleBtn.setAttribute("aria-label", "Turn snow off");
-          toggleBtn.setAttribute("aria-pressed", "true");
-        }
-      }
+      if (!snowEnabled) setSnow(true);
       spawnGhostBuilder();
     });
   }
 
   buildGrainPattern();
-  resizeBg();
-  positionDockCanvas();
+  buildSprites();
+  layout();
 
-  window.addEventListener("resize", () => {
-    resizeBg();
-    positionDockCanvas();
-  });
+  window.addEventListener("resize", layout);
 
-  if (typeof ResizeObserver !== "undefined" && dockEl) {
-    new ResizeObserver(positionDockCanvas).observe(dockEl);
+  if (typeof ResizeObserver !== "undefined") {
+    // Also follow layout changes that happen without a window resize (sidebar, multi-line input)
+    const observer = new ResizeObserver(layout);
+    if (dockEl) {
+      observer.observe(dockEl);
+      observer.observe(findChatBox());
+    }
+    if (bgCanvas.parentElement) observer.observe(bgCanvas.parentElement);
   }
 
-  requestAnimationFrame(render);
+  if (motionQuery && motionQuery.addEventListener) {
+    motionQuery.addEventListener("change", () => {
+      reduceMotion = motionQuery.matches;
+      layout();
+    });
+  }
 })();

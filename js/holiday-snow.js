@@ -1898,6 +1898,26 @@
     snowplowBtn.addEventListener("click", startSnowplow);
   }
 
+  const chatInput = document.querySelector('[data-testid="chat-input"]');
+  if (chatInput) {
+    const placeholderText =
+      chatInput.getAttribute("data-placeholder") || "How can I help you today?";
+    const syncPlaceholder = () => {
+      const empty = (chatInput.textContent || "").trim().length === 0;
+      chatInput.setAttribute("data-doc-empty", String(empty));
+      if (empty) {
+        chatInput.setAttribute("data-doc-placeholder", "true");
+        chatInput.setAttribute("data-placeholder", placeholderText);
+      } else {
+        chatInput.removeAttribute("data-doc-placeholder");
+        chatInput.removeAttribute("data-placeholder");
+      }
+    };
+    chatInput.addEventListener("input", syncPlaceholder);
+    chatInput.addEventListener("keyup", syncPlaceholder);
+    syncPlaceholder();
+  }
+
   const ghosts = [];
 
   function isNearOtherGhost(x, onBottom, self) {

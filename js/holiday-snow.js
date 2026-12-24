@@ -1964,6 +1964,40 @@
     return bestX;
   }
 
+  function findLooseBallForGhost(g) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const b of balls) {
+      if (
+        b === g.baseBall ||
+        b === g.midBall ||
+        b.grabbed ||
+        b.ghostHeld ||
+        b.stackBelow ||
+        b.stackAbove ||
+        (b._claimedByGhost && b._claimedByGhost !== g)
+      ) {
+        continue;
+      }
+      // Don't steal a base/mid ball that another ghost is actively building on
+      let inUse = false;
+      for (const otherG of ghosts) {
+        if (otherG.baseBall === b || otherG.midBall === b) {
+          inUse = true;
+          break;
+        }
+      }
+      if (inUse) continue;
+      if (b.r > Math.max(26, g.targetR * 1.25)) continue;
+      const d = Math.hypot(b.x - g.x, b.y - g.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
   function spawnGhostBuilder() {
     const onBottom = Math.random() < 0.38;
     const targetX = pickFreeTargetX(onBottom);
@@ -1971,7 +2005,7 @@
     const rBase = 17 + Math.random() * 4;
     const spot = findSnowiestSpot(onBottom, null);
 
-    ghosts.push({
+    const g = {
       x: bgW - 45 + (Math.random() - 0.5) * 40,
       y: 34 + Math.random() * 24,
       targetX,
@@ -1986,10 +2020,19 @@
       rollFloorBottom: spot.h >= 2.2 ? spot.onBottom : onBottom,
       rollGoalX: spot.h >= 2.2 ? spot.x : targetX,
       activeBall: null,
+      claimBall: null,
       targetR: rBase,
       baseBall: null,
       midBall: null
-    });
+    };
+
+    const loose = findLooseBallForGhost(g);
+    if (loose) {
+      loose._claimedByGhost = g;
+      g.claimBall = loose;
+      g.phase = "pick_loose";
+    }
+    ghosts.push(g);
   }
 
   function updateGhosts(dt) {
@@ -2000,6 +2043,10 @@
       if (plow.active && g.phase !== "leave") {
         g.phase = "leave";
         g.t = 0;
+        if (g.claimBall) {
+          g.claimBall._claimedByGhost = null;
+          g.claimBall = null;
+        }
         if (g.activeBall) {
           g.activeBall.grabbed = false;
           g.activeBall.ghostHeld = false;
@@ -2017,11 +2064,68 @@
         g.dir = g.targetX >= g.x ? 1 : -1;
         g.x += (g.targetX - g.x) * Math.min(1, dt * 7);
         g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 7);
-        if (p >= 1) {
+        const loose = findLooseBallForGhost(g);
+        if (loose) {
+          loose._claimedByGhost = g;
+          g.claimBall = loose;
+          g.phase = "pick_loose";
+          g.t = 0;
+        } else if (p >= 1) {
           g.phase = "wait_snow";
           g.t = 0;
         }
+      } else if (g.phase === "pick_loose") {
+        g.alpha = Math.min(0.92, g.alpha + dt * 3);
+        const target = g.claimBall;
+        if (
+          !target ||
+          balls.indexOf(target) === -1 ||
+          target.grabbed ||
+          target.stackBelow ||
+          target.stackAbove
+        ) {
+          if (target) target._claimedByGhost = null;
+          g.claimBall = null;
+          g.phase = "wait_snow";
+          g.t = 0;
+          continue;
+        }
+        const dx = target.x - g.x;
+        const dy = target.y - 12 - g.y;
+        g.dir = dx >= 0 ? 1 : -1;
+        g.x += dx * Math.min(1, dt * 7);
+        g.y += dy * Math.min(1, dt * 7);
+        if (Math.hypot(dx, dy) < 22) {
+          target._claimedByGhost = null;
+          g.claimBall = null;
+          target.grabbed = true;
+          target.ghostHeld = true;
+          g.activeBall = target;
+          g.rollFloorBottom = !isOverDockSurface(target.x, target.y + target.r);
+          g.rollGoalX = target.x;
+          if (target.r >= g.targetR) {
+            g.phase = "carry_home";
+          } else {
+            g.phase = "roll_snow";
+          }
+          g.t = 0;
+        }
       } else if (g.phase === "wait_snow") {
+        // Check for existing loose snowballs first before rolling a new one
+        const loose = findLooseBallForGhost(g);
+        if (loose) {
+          g.targetR =
+            g.stage === "base"
+              ? g.rBase
+              : g.stage === "mid"
+                ? g.rBase * 0.74
+                : g.rBase * 0.54;
+          loose._claimedByGhost = g;
+          g.claimBall = loose;
+          g.phase = "pick_loose";
+          g.t = 0;
+          continue;
+        }
         // Hover at home position until there is snow on the floor to roll
         g.x += (g.targetX - g.x) * Math.min(1, dt * 5);
         g.y += (homeSurfY - 26 - g.y) * Math.min(1, dt * 5);
@@ -2039,6 +2143,14 @@
           g.t = 0;
         }
       } else if (g.phase === "seek_snow") {
+        const loose = findLooseBallForGhost(g);
+        if (loose) {
+          loose._claimedByGhost = g;
+          g.claimBall = loose;
+          g.phase = "pick_loose";
+          g.t = 0;
+          continue;
+        }
         // Fly directly over to the snowy area on the floor before starting to roll
         g.alpha = Math.min(0.92, g.alpha + dt * 3);
         const spotSurfY = g.rollFloorBottom
@@ -2098,6 +2210,37 @@
             (g.rollFloorBottom
               ? getBottomSnowSurfaceY(b.x)
               : getSnowSurfaceY(b.x, dockTop + dockFlatBottom)) - b.r;
+        }
+
+        // If rolling ball hits another snowball on the floor:
+        // absorb loose snowball to grow bigger, or bounce/head in the opposite direction if obstacle/claimed
+        for (let k = balls.length - 1; k >= 0; k--) {
+          const other = balls[k];
+          if (other === b) continue;
+          if (Math.hypot(other.x - b.x, other.y - b.y) <= b.r + other.r + 3) {
+            if (
+              other !== g.baseBall &&
+              other !== g.midBall &&
+              !other.grabbed &&
+              !other.ghostHeld &&
+              !other.stackBelow &&
+              !other.stackAbove &&
+              !other._claimedByGhost
+            ) {
+              // Merge/absorb the loose snowball to grow bigger!
+              const combinedArea = Math.PI * b.r * b.r + Math.PI * other.r * other.r;
+              b.r = Math.min(34, Math.sqrt(combinedArea / Math.PI));
+              b.y = curSurfY - b.r;
+              emitSparks(other.x, other.y, 0, -35, 8, 1.1);
+              balls.splice(k, 1);
+            } else {
+              // Reverse and head in the opposite direction
+              const awayDir = b.x <= other.x ? -1 : 1;
+              g.rollGoalX = Math.max(minX, Math.min(maxX, b.x + awayDir * 95));
+              g.dir = awayDir;
+              b.x = Math.max(minX, Math.min(maxX, b.x + awayDir * 6));
+            }
+          }
         }
 
         g.x = b.x - g.dir * 14;

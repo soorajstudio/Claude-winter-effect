@@ -1154,13 +1154,13 @@
 
   function relaxHeightmap(arr, len) {
     if (len < 3) return;
-    const maxSlope = 1.25;
-    // Angle-of-repose relaxation
-    for (let p = 0; p < 5; p++) {
+    const maxSlope = 1.45;
+    // Angle-of-repose relaxation: only steep slopes slide locally
+    for (let p = 0; p < 3; p++) {
       for (let i = 0; i < len - 1; i++) {
         const diff = arr[i] - arr[i + 1];
         if (Math.abs(diff) > maxSlope) {
-          const transfer = (Math.abs(diff) - maxSlope) * 0.25;
+          const transfer = (Math.abs(diff) - maxSlope) * 0.22;
           if (diff > 0) {
             arr[i] -= transfer;
             arr[i + 1] += transfer;
@@ -1171,16 +1171,14 @@
         }
       }
     }
-    // Curvature diffusion (Laplacian smoothing) rounds sharp triangular peaks & V-valleys into soft snowdrifts
-    for (let p = 0; p < 3; p++) {
-      let prev = arr[0];
-      for (let i = 1; i < len - 1; i++) {
-        const cur = arr[i];
-        const next = arr[i + 1];
-        const laplacian = prev - 2 * cur + next;
-        arr[i] = cur + laplacian * 0.22;
-        prev = cur;
-      }
+    // Light curvature smoothing so peaks look soft without spreading snow across the whole floor
+    let prev = arr[0];
+    for (let i = 1; i < len - 1; i++) {
+      const cur = arr[i];
+      const next = arr[i + 1];
+      const laplacian = prev - 2 * cur + next;
+      arr[i] = cur + laplacian * 0.06;
+      prev = cur;
     }
   }
 
@@ -1779,24 +1777,12 @@
     }
 
     if (snowEnabled) {
-      // Gentle uniform snowfall buildup across the entire dock and bottom floor so the whole area fills evenly
-      if (!plow.active) {
-        const dockFillRate = 2.4 * dt;
-        for (let i = 1; i < cols - 1; i++) {
-          if (heights[i] < 24) heights[i] = Math.min(24, heights[i] + dockFillRate);
-        }
-        const botFillRate = 2.8 * dt;
-        for (let i = 0; i < bottomCols; i++) {
-          if (bottomHeights[i] < 32) bottomHeights[i] = Math.min(32, bottomHeights[i] + botFillRate);
-        }
-      }
-
       for (const f of flakes) {
         f.y += f.vy * dt;
         f.x +=
           (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
 
-        // Build snow up on individual greeting letters, dock floor, and bottom of the screen
+        // Build snow up on individual greeting letters, dock floor, and bottom of the screen only where flakes land
         if (!plow.active) {
           let hitLetter = null;
           if (letterSnows.length > 0 && Math.random() < 0.72) {
@@ -1814,7 +1800,7 @@
             }
           }
           if (hitLetter) {
-            hitLetter.h = Math.min(11, hitLetter.h + 1.05);
+            hitLetter.h = Math.min(11, hitLetter.h + 0.65 + f.r * 0.25);
             f.y = -6;
             f.x = Math.random() * bgW;
           } else if (
@@ -1823,11 +1809,11 @@
             f.y >= getSnowSurfaceY(f.x, f.y) &&
             f.y <= dockTop + dockH + 8
           ) {
-            depositSnowAt(f.x, 22, 1.35, f.y);
+            depositSnowAt(f.x, Math.max(7, f.r * 4.2), 0.55 + f.r * 0.35, f.y);
             f.y = -6;
             f.x = Math.random() * bgW;
           } else if (f.y >= getBottomSnowSurfaceY(f.x)) {
-            depositSnowAt(f.x, 26, 1.5, bgH);
+            depositSnowAt(f.x, Math.max(7, f.r * 4.2), 0.55 + f.r * 0.35, bgH);
             f.y = -6;
             f.x = Math.random() * bgW;
           }

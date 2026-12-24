@@ -94,6 +94,14 @@
   // Bottom viewport heightmap on bgCanvas (piles up falling snow along the bottom of the screen)
   let bottomCols = 0;
   let bottomHeights = new Float32Array(0);
+  // Greeting text-top snow heightmap ("Happy Christmas, Sooraj")
+  const greetingEl = document.querySelector("[data-new-page-greeting-text]");
+  let textLeft = 0,
+    textWidth = 0,
+    textTopY = 0;
+  let textCols = 0;
+  let textHeights = new Float32Array(0);
+  let textSpillAccum = 0;
 
   // Snow sparks & plow spray particles
   const sparks = [];
@@ -275,6 +283,53 @@
     dockCtx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
 
     initHeightmap(dockW);
+    positionTextSnow();
+  }
+
+  function positionTextSnow() {
+    if (!greetingEl) return;
+    const gRect = greetingEl.getBoundingClientRect();
+    const bgRect = bgCanvas.getBoundingClientRect();
+    textLeft = gRect.left - bgRect.left;
+    textWidth = Math.max(40, gRect.width);
+    textTopY = gRect.top - bgRect.top + 6;
+    const newCols = Math.ceil(textWidth / STEP) + 1;
+    const next = new Float32Array(newCols);
+    if (textHeights.length > 0 && textCols > 1) {
+      for (let i = 0; i < newCols; i++) {
+        const oldIdx = Math.min(
+          textHeights.length - 1,
+          Math.round((i / Math.max(1, newCols - 1)) * (textHeights.length - 1))
+        );
+        next[i] = textHeights[oldIdx];
+      }
+    }
+    textCols = newCols;
+    textHeights = next;
+  }
+
+  function getTextSnowSurfaceY(globalX) {
+    if (textCols === 0) return textTopY;
+    const localX = Math.max(0, Math.min(textWidth, globalX - textLeft));
+    const fIdx = Math.max(0, Math.min(textCols - 1, localX / STEP));
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(textCols - 1, i0 + 1);
+    const frac = fIdx - i0;
+    const h = textHeights[i0] * (1 - frac) + textHeights[i1] * frac;
+    return textTopY - h;
+  }
+
+  function depositTextSnowAt(globalX, radiusPx, depthToAdd) {
+    if (textCols === 0) return;
+    const localX = globalX - textLeft;
+    const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
+    const iMax = Math.min(textCols - 1, Math.ceil((localX + radiusPx) / STEP));
+    for (let i = iMin; i <= iMax; i++) {
+      const dist = Math.abs(i * STEP - localX);
+      if (dist >= radiusPx) continue;
+      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+      textHeights[i] = Math.min(18, textHeights[i] + depthToAdd * weight);
+    }
   }
 
   function isOverDockSurface(globalX, yHint) {
@@ -1129,6 +1184,32 @@
     // 1. Natural snowbank physics (angle of repose + curvature rounding)
     relaxHeightmap(heights, cols);
     relaxHeightmap(bottomHeights, bottomCols);
+    if (textCols > 2) {
+      relaxHeightmap(textHeights, textCols);
+      const maxTextSnow = 9.5;
+      for (let i = 0; i < textCols; i++) {
+        const edgeLimit = i === 0 || i === textCols - 1 ? 1.5 : maxTextSnow;
+        if (textHeights[i] > edgeLimit) {
+          const spill = (textHeights[i] - edgeLimit) * 0.4;
+          textHeights[i] -= spill;
+          textSpillAccum += spill;
+          if (textSpillAccum >= 1.4 && snowClods.length < 220) {
+            const amount = Math.min(textSpillAccum, 2.4);
+            textSpillAccum -= amount;
+            snowClods.push({
+              x: textLeft + i * STEP + (Math.random() - 0.5) * 4,
+              y: textTopY - textHeights[i] + 2,
+              vx: (Math.random() - 0.5) * 26,
+              vy: 12 + Math.random() * 18,
+              r: 1.5 + Math.random() * 1.4,
+              snowAmount: amount * 0.85,
+              ignoreDock: false,
+              shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
+            });
+          }
+        }
+      }
+    }
 
     // 1b. Gentle edge spill: excess snow at the chat box lip cascades down onto the bottom floor
     const maxEdgeSnow = 4;
@@ -1479,6 +1560,50 @@
     bgCtx.restore();
   }
 
+  function drawTextSnow() {
+    if (textCols < 2) return;
+    let maxH = 0;
+    for (let i = 0; i < textCols; i++) {
+      if (textHeights[i] > maxH) maxH = textHeights[i];
+    }
+    if (maxH < 0.35) return;
+
+    bgCtx.save();
+    bgCtx.beginPath();
+    bgCtx.moveTo(textLeft, textTopY + 1);
+    bgCtx.lineTo(textLeft, textTopY - textHeights[0]);
+
+    for (let i = 0; i < textCols - 1; i++) {
+      const x0 = textLeft + i * STEP;
+      const y0 = textTopY - textHeights[i];
+      const x1 = textLeft + Math.min(textWidth, (i + 1) * STEP);
+      const y1 = textTopY - textHeights[i + 1];
+      bgCtx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    }
+
+    const lastX = textLeft + Math.min(textWidth, (textCols - 1) * STEP);
+    const lastY = textTopY - textHeights[textCols - 1];
+    bgCtx.lineTo(lastX, lastY);
+    bgCtx.lineTo(textLeft + textWidth, textTopY + 1);
+    bgCtx.closePath();
+
+    const grad = bgCtx.createLinearGradient(0, textTopY - 12, 0, textTopY + 1);
+    grad.addColorStop(0, "#f5f5f3");
+    grad.addColorStop(1, "#dfe1e5");
+    bgCtx.fillStyle = grad;
+    bgCtx.fill();
+
+    if (grainPattern) {
+      bgCtx.fillStyle = grainPattern;
+      bgCtx.fill();
+    }
+
+    bgCtx.strokeStyle = "rgba(255, 255, 255, 0.5)";
+    bgCtx.lineWidth = 1;
+    bgCtx.stroke();
+    bgCtx.restore();
+  }
+
   function drawSnowbank() {
     if (cols < 2) return;
     let maxH = 0;
@@ -1664,9 +1789,20 @@
         f.x +=
           (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
 
-        // Build snow up slowly on both the dock floor and the bottom of the screen
+        // Build snow up slowly on the greeting text, dock floor, and bottom of the screen
         if (!plow.active) {
           if (
+            textCols > 0 &&
+            f.x >= textLeft + 3 &&
+            f.x <= textLeft + textWidth - 3 &&
+            f.y >= getTextSnowSurfaceY(f.x) &&
+            f.y <= textTopY + 4 &&
+            Math.random() < 0.65
+          ) {
+            depositTextSnowAt(f.x, 8, 0.65);
+            f.y = -6;
+            f.x = Math.random() * bgW;
+          } else if (
             f.x >= dockLeft &&
             f.x <= dockLeft + dockW &&
             f.y >= getSnowSurfaceY(f.x, f.y) &&
@@ -1698,6 +1834,7 @@
 
     drawSnowbank();
     drawBottomSnowbank();
+    drawTextSnow();
 
     if (snowEnabled || plow.active) {
       const ordered = [...balls].sort((a, b) => b.y - a.y);

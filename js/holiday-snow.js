@@ -150,12 +150,17 @@
   }
 
   // Snowplow vehicle state (Phase 1: left-to-right across chat dock; Phase 2: right-to-left along bottom floor)
+  // Reverses automatically when heavy snow or a hit snowman spills snow behind the vehicle
   const plow = {
     active: false,
     phase: "dock",
     x: 0,
     dir: 1,
-    speed: 260
+    speed: 250,
+    reversing: false,
+    reverseUntilX: 0,
+    reverseCount: 0,
+    reverseCooldown: 0
   };
 
   function startSnowplow() {
@@ -164,6 +169,10 @@
     plow.phase = "dock";
     plow.dir = 1;
     plow.x = dockLeft + 18;
+    plow.reversing = false;
+    plow.reverseUntilX = 0;
+    plow.reverseCount = 0;
+    plow.reverseCooldown = 0;
   }
 
   // Grainy texture pattern
@@ -713,78 +722,182 @@
   window.addEventListener("pointerup", releaseGrabbed);
   window.addEventListener("pointercancel", releaseGrabbed);
 
+  function spawnPlowSpillBehind(x, y, dir, amount, count) {
+    for (let k = 0; k < count; k++) {
+      if (snowClods.length >= 240) break;
+      snowClods.push({
+        x: x + dir * 20,
+        y: y - 16 - Math.random() * 14,
+        vx: -dir * (85 + Math.random() * 95),
+        vy: -95 - Math.random() * 95,
+        r: 2.2 + Math.random() * 2.5,
+        snowAmount: amount,
+        ignoreDock: plow.phase === "bottom",
+        shade: Math.random() > 0.45 ? "#f5f4f0" : "#e5e6ea"
+      });
+    }
+  }
+
   function updatePlow(dt) {
     if (!plow.active) return;
-    plow.x += plow.dir * plow.speed * dt;
+    if (plow.reverseCooldown > 0) {
+      plow.reverseCooldown = Math.max(0, plow.reverseCooldown - dt);
+    }
+
+    const moveDir = plow.reversing ? -plow.dir : plow.dir;
+    const moveSpeed = plow.reversing ? plow.speed * 0.85 : plow.speed;
+    plow.x += moveDir * moveSpeed * dt;
     const bladeX = plow.x + plow.dir * 44;
 
     if (plow.phase === "dock") {
       const groundY = dockTop + dockFlatBottom;
 
-      // Clear dock snowbank left-to-right up to bladeX
-      if (bladeX >= dockLeft) {
-        const targetIdx = Math.min(
+      // Clear dock snow at blade (only when moving forward, or sweep cleared path behind)
+      if (bladeX >= dockLeft && bladeX <= dockLeft + dockW + 10) {
+        const bladeIdx = Math.min(
           cols - 1,
           Math.max(0, Math.floor((bladeX - dockLeft) / STEP))
         );
-        let hadSnowAtBlade = false;
-        for (let i = 0; i <= targetIdx; i++) {
-          if (heights[i] > 0.25) hadSnowAtBlade = true;
-          heights[i] = 0;
+        const startIdx = Math.max(0, bladeIdx - 4);
+        let clearedSum = 0;
+        for (let i = startIdx; i <= bladeIdx; i++) {
+          if (heights[i] > 0.25) {
+            clearedSum += heights[i];
+            heights[i] = 0;
+          }
         }
-        if (hadSnowAtBlade && bladeX <= dockLeft + dockW + 10) {
-          emitSparks(bladeX + 2, groundY - 6, 155, -75, 6, 1.25);
+        if (clearedSum > 0.5) {
+          emitSparks(bladeX + 2, groundY - 6, 155, -75, 5, 1.25);
+          // Heavy snow mountain overflows over the blade and spills behind the vehicle!
+          if (!plow.reversing && clearedSum > 55 && plow.reverseCount < 3) {
+            spawnPlowSpillBehind(plow.x, groundY, 1, 1.8, 3);
+          }
         }
       }
 
-      // Clear snowballs & snowmen on/above the dock
+      // Snowmen/snowballs hit by the blade shatter, spilling some snow behind the vehicle
       for (let i = balls.length - 1; i >= 0; i--) {
         const b = balls[i];
-        if (b.y <= groundY + 35 && b.x <= bladeX + b.r * 0.8) {
-          emitSparks(b.x, b.y, 165, -80, 12, 1.3);
+        if (
+          b.y <= groundY + 35 &&
+          b.x <= bladeX + b.r * 0.7 &&
+          b.x >= plow.x - 36
+        ) {
+          emitSparks(b.x, b.y, 165, -80, 10, 1.3);
+          const spillCount = Math.max(3, Math.min(10, Math.round(b.r * 0.45)));
+          const perClod = (Math.PI * b.r * b.r * 0.06) / spillCount;
+          if (!plow.reversing && plow.reverseCount < 3) {
+            spawnPlowSpillBehind(plow.x, groundY, 1, perClod, spillCount);
+          }
           detachBall(b);
           balls.splice(i, 1);
         }
       }
 
-      // Stay strictly on top of the chat box; once the plow reaches the right edge, move to the bottom floor
-      if (plow.x > dockLeft + dockW - 22) {
+      // Check if snow spilled behind the truck -> reverse to clean it up!
+      if (
+        !plow.reversing &&
+        plow.reverseCooldown <= 0 &&
+        plow.reverseCount < 3 &&
+        plow.x > dockLeft + 55
+      ) {
+        const curIdx = Math.min(
+          cols - 1,
+          Math.max(0, Math.floor((plow.x - dockLeft) / STEP))
+        );
+        let spilledX = -1;
+        for (let i = curIdx - 3; i >= 0; i--) {
+          if (heights[i] > 2.2) {
+            spilledX = dockLeft + i * STEP;
+          }
+        }
+        if (spilledX !== -1) {
+          plow.reversing = true;
+          plow.reverseUntilX = Math.max(dockLeft + 18, spilledX - 58);
+          plow.reverseCount++;
+        }
+      } else if (plow.reversing && plow.x <= plow.reverseUntilX) {
+        plow.reversing = false;
+        plow.reverseCooldown = 0.45;
+      }
+
+      if (!plow.reversing && plow.x > dockLeft + dockW - 22) {
         for (let i = 0; i < cols; i++) heights[i] = 0;
         plow.phase = "bottom";
         plow.dir = -1;
         plow.x = bgW + 60;
+        plow.reversing = false;
+        plow.reverseCount = 0;
+        plow.reverseCooldown = 0;
       }
       return;
     }
 
     // Phase 2 ("bottom"): drive right-to-left along the bottom floor
     const groundY = bgH;
-    if (bladeX <= bgW) {
-      const targetIdx = Math.max(
+    if (bladeX >= -10 && bladeX <= bgW + 10) {
+      const bladeIdx = Math.max(
         0,
         Math.min(bottomCols - 1, Math.floor(bladeX / STEP))
       );
-      let hadSnowAtBlade = false;
-      for (let i = targetIdx; i < bottomCols; i++) {
-        if (bottomHeights[i] > 0.25) hadSnowAtBlade = true;
-        bottomHeights[i] = 0;
+      const endIdx = Math.min(bottomCols - 1, bladeIdx + 4);
+      let clearedSum = 0;
+      for (let i = bladeIdx; i <= endIdx; i++) {
+        if (bottomHeights[i] > 0.25) {
+          clearedSum += bottomHeights[i];
+          bottomHeights[i] = 0;
+        }
       }
-      if (hadSnowAtBlade && bladeX >= -10) {
-        emitSparks(bladeX - 2, groundY - 6, -155, -75, 6, 1.25);
+      if (clearedSum > 0.5) {
+        emitSparks(bladeX - 2, groundY - 6, -155, -75, 5, 1.25);
+        if (!plow.reversing && clearedSum > 55 && plow.reverseCount < 3) {
+          spawnPlowSpillBehind(plow.x, groundY, -1, 1.8, 3);
+        }
       }
     }
 
-    // Clear all remaining snowballs & snowmen on the bottom floor
     for (let i = balls.length - 1; i >= 0; i--) {
       const b = balls[i];
-      if (b.x >= bladeX - b.r * 0.8) {
-        emitSparks(b.x, b.y, -165, -80, 12, 1.3);
+      if (b.x >= bladeX - b.r * 0.7 && b.x <= plow.x + 36) {
+        emitSparks(b.x, b.y, -165, -80, 10, 1.3);
+        const spillCount = Math.max(3, Math.min(10, Math.round(b.r * 0.45)));
+        const perClod = (Math.PI * b.r * b.r * 0.06) / spillCount;
+        if (!plow.reversing && plow.reverseCount < 3) {
+          spawnPlowSpillBehind(plow.x, groundY, -1, perClod, spillCount);
+        }
         detachBall(b);
         balls.splice(i, 1);
       }
     }
 
-    if (plow.x < -120) {
+    // Check if snow spilled behind the truck on the bottom floor -> reverse to clean it up!
+    if (
+      !plow.reversing &&
+      plow.reverseCooldown <= 0 &&
+      plow.reverseCount < 3 &&
+      plow.x < bgW - 55
+    ) {
+      const curIdx = Math.max(
+        0,
+        Math.min(bottomCols - 1, Math.floor(plow.x / STEP))
+      );
+      let spilledX = -1;
+      for (let i = curIdx + 3; i < bottomCols; i++) {
+        if (bottomHeights[i] > 2.2) {
+          spilledX = i * STEP;
+        }
+      }
+      if (spilledX !== -1) {
+        plow.reversing = true;
+        plow.reverseUntilX = Math.min(bgW + 20, spilledX + 58);
+        plow.reverseCount++;
+      }
+    } else if (plow.reversing && plow.x >= plow.reverseUntilX) {
+      plow.reversing = false;
+      plow.reverseCooldown = 0.45;
+    }
+
+    if (!plow.reversing && plow.x < -120) {
       plow.active = false;
       for (let i = 0; i < cols; i++) heights[i] = 0;
       for (let i = 0; i < bottomCols; i++) bottomHeights[i] = 0;
@@ -1204,6 +1317,14 @@
     bgCtx.beginPath();
     bgCtx.roundRect(-34, -22, 34, 14, 3);
     bgCtx.fill();
+
+    // Reverse tail-light indicator when backing up to clean spilled snow
+    if (plow.reversing) {
+      bgCtx.fillStyle = "rgba(255, 255, 230, 0.95)";
+      bgCtx.beginPath();
+      bgCtx.arc(-34, -14, 3, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
 
     bgCtx.fillStyle = "#e2724d";
     bgCtx.beginPath();

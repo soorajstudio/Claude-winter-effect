@@ -75,6 +75,7 @@
     bgCanvas.width = Math.round(bgW * dpr);
     bgCanvas.height = Math.round(bgH * dpr);
     bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    initBottomHeightmap(bgW);
     if (flakes.length === 0) initFlakes(bgW, bgH);
   }
 
@@ -87,6 +88,9 @@
     dockTop = 0;
   let cols = 0;
   let heights = new Float32Array(0);
+  // Bottom viewport heightmap on bgCanvas (piles up falling snow along the bottom of the screen)
+  let bottomCols = 0;
+  let bottomHeights = new Float32Array(0);
 
   // Snow sparks & plow spray particles
   const sparks = [];
@@ -107,18 +111,38 @@
   }
 
   const snowClods = [];
-  function depositSnowAt(globalX, radiusPx, depthToAdd) {
-    if (globalX < dockLeft || globalX > dockLeft + dockW || cols === 0) return;
-    const localX = globalX - dockLeft;
-    const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
-    const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
-    const maxH = dockH - 12;
+  function depositSnowAt(globalX, radiusPx, depthToAdd, targetY) {
+    const onDock =
+      globalX >= dockLeft &&
+      globalX <= dockLeft + dockW &&
+      (targetY === undefined || targetY <= dockTop + dockH + 10);
 
-    for (let i = iMin; i <= iMax; i++) {
-      const dist = Math.abs(i * STEP - localX);
-      if (dist >= radiusPx) continue;
-      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-      heights[i] = Math.min(maxH, heights[i] + depthToAdd * weight);
+    if (onDock && cols > 0) {
+      const localX = globalX - dockLeft;
+      const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
+      const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
+      const maxH = dockH - 12;
+
+      for (let i = iMin; i <= iMax; i++) {
+        const dist = Math.abs(i * STEP - localX);
+        if (dist >= radiusPx) continue;
+        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+        heights[i] = Math.min(maxH, heights[i] + depthToAdd * weight);
+      }
+      return;
+    }
+
+    if (bottomCols > 0) {
+      const iMin = Math.max(0, Math.floor((globalX - radiusPx) / STEP));
+      const iMax = Math.min(bottomCols - 1, Math.ceil((globalX + radiusPx) / STEP));
+      const maxH = 135;
+
+      for (let i = iMin; i <= iMax; i++) {
+        const dist = Math.abs(i * STEP - globalX);
+        if (dist >= radiusPx) continue;
+        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+        bottomHeights[i] = Math.min(maxH, bottomHeights[i] + depthToAdd * weight);
+      }
     }
   }
 
@@ -155,6 +179,22 @@
       gCtx.fill();
     }
     grainPattern = dockCtx.createPattern(gCan, "repeat");
+  }
+
+  function initBottomHeightmap(w) {
+    const newCols = Math.ceil(w / STEP) + 1;
+    const next = new Float32Array(newCols);
+    if (bottomHeights.length > 0 && bottomCols > 1) {
+      for (let i = 0; i < newCols; i++) {
+        const oldIdx = Math.min(
+          bottomHeights.length - 1,
+          Math.round((i / Math.max(1, newCols - 1)) * (bottomHeights.length - 1))
+        );
+        next[i] = bottomHeights[oldIdx];
+      }
+    }
+    bottomCols = newCols;
+    bottomHeights = next;
   }
 
   function initHeightmap(w) {
@@ -208,9 +248,28 @@
     initHeightmap(dockW);
   }
 
-  function getSnowSurfaceY(globalX) {
-    if (globalX < dockLeft - 8 || globalX > dockLeft + dockW + 8) {
-      return bgH - 4;
+  function isOverDockSurface(globalX, yHint) {
+    return (
+      globalX >= dockLeft - 8 &&
+      globalX <= dockLeft + dockW + 8 &&
+      (yHint === undefined || yHint <= dockTop + dockH + 14)
+    );
+  }
+
+  function getBottomSnowSurfaceY(globalX) {
+    if (bottomCols === 0) return bgH;
+    const clampedX = Math.max(0, Math.min(bgW, globalX));
+    const fIdx = Math.max(0, Math.min(bottomCols - 1, clampedX / STEP));
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(bottomCols - 1, i0 + 1);
+    const frac = fIdx - i0;
+    const h = bottomHeights[i0] * (1 - frac) + bottomHeights[i1] * frac;
+    return bgH - h;
+  }
+
+  function getSnowSurfaceY(globalX, yHint) {
+    if (!isOverDockSurface(globalX, yHint)) {
+      return getBottomSnowSurfaceY(globalX);
     }
     const localX = Math.max(0, Math.min(dockW, globalX - dockLeft));
     if (cols === 0) return dockTop + dockH - 2;
@@ -222,34 +281,60 @@
     return dockTop + dockH - 2 - h;
   }
 
-  function consumeSnowAt(globalX, radiusPx, depthToTake) {
-    if (globalX < dockLeft || globalX > dockLeft + dockW || cols === 0) return 0;
-    const localX = globalX - dockLeft;
-    const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
-    const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
+  function consumeSnowAt(globalX, radiusPx, depthToTake, yHint) {
+    const onDock =
+      globalX >= dockLeft &&
+      globalX <= dockLeft + dockW &&
+      (yHint === undefined || yHint <= dockTop + dockH + 14);
 
-    let totalTaken = 0;
-    for (let i = iMin; i <= iMax; i++) {
-      const dist = Math.abs(i * STEP - localX);
-      if (dist >= radiusPx) continue;
-      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-      const avail = Math.max(0, heights[i] - MIN_ROLL_SNOW);
-      const take = Math.min(avail, depthToTake * weight);
-      if (take > 0) {
-        heights[i] -= take;
-        totalTaken += take;
+    if (onDock && cols > 0) {
+      const localX = globalX - dockLeft;
+      const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
+      const iMax = Math.min(cols - 1, Math.ceil((localX + radiusPx) / STEP));
+
+      let totalTaken = 0;
+      for (let i = iMin; i <= iMax; i++) {
+        const dist = Math.abs(i * STEP - localX);
+        if (dist >= radiusPx) continue;
+        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+        const avail = Math.max(0, heights[i] - MIN_ROLL_SNOW);
+        const take = Math.min(avail, depthToTake * weight);
+        if (take > 0) {
+          heights[i] -= take;
+          totalTaken += take;
+        }
       }
+      return totalTaken;
     }
-    return totalTaken;
+
+    if (bottomCols > 0) {
+      const iMin = Math.max(0, Math.floor((globalX - radiusPx) / STEP));
+      const iMax = Math.min(bottomCols - 1, Math.ceil((globalX + radiusPx) / STEP));
+
+      let totalTaken = 0;
+      for (let i = iMin; i <= iMax; i++) {
+        const dist = Math.abs(i * STEP - globalX);
+        if (dist >= radiusPx) continue;
+        const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
+        const avail = Math.max(0, bottomHeights[i] - MIN_ROLL_SNOW);
+        const take = Math.min(avail, depthToTake * weight);
+        if (take > 0) {
+          bottomHeights[i] -= take;
+          totalTaken += take;
+        }
+      }
+      return totalTaken;
+    }
+
+    return 0;
   }
 
   function rollAndGrowBall(ball, distMoved, moveDir) {
     if (distMoved < 0.4 || ball.r >= 34) return;
-    if (ball.x < dockLeft || ball.x > dockLeft + dockW) return;
 
     const contactW = Math.max(10, ball.r * 0.85);
     const depth = distMoved * 0.16;
-    const taken = consumeSnowAt(ball.x, contactW, depth);
+    const taken = consumeSnowAt(ball.x, contactW, depth, ball.y + ball.r);
 
     if (taken > 0.01) {
       const areaGain = taken * STEP * 0.85;
@@ -259,7 +344,7 @@
       if (Math.random() < 0.65) {
         emitSparks(
           ball.x - moveDir * ball.r * 0.3,
-          getSnowSurfaceY(ball.x),
+          getSnowSurfaceY(ball.x, ball.y + ball.r),
           -moveDir * (25 + Math.random() * 45),
           -10,
           Math.min(3, Math.max(1, Math.floor(distMoved / 6)))
@@ -478,14 +563,15 @@
       grabbedBall = hit;
       scrapingFloor = false;
     } else if (
-      pos.x >= dockLeft &&
-      pos.x <= dockLeft + dockW &&
-      pos.y >= getSnowSurfaceY(pos.x) - 26 &&
-      pos.y <= dockTop + dockH + 4
+      (pos.x >= dockLeft &&
+        pos.x <= dockLeft + dockW &&
+        pos.y >= getSnowSurfaceY(pos.x, pos.y) - 26 &&
+        pos.y <= dockTop + dockH + 4) ||
+      pos.y >= getBottomSnowSurfaceY(pos.x) - 26
     ) {
       scrapingFloor = true;
       scrapeGathered = 0;
-      emitSparks(pos.x, getSnowSurfaceY(pos.x), 0, -25, 4);
+      emitSparks(pos.x, getSnowSurfaceY(pos.x, pos.y), 0, -25, 4);
       document.body.style.cursor = "grabbing";
     }
   });
@@ -498,19 +584,24 @@
 
     if (scrapingFloor) {
       const dist = Math.hypot(dx, dy);
-      if (dist > 1 && pos.x >= dockLeft && pos.x <= dockLeft + dockW) {
-        const taken = consumeSnowAt(pos.x, 14, dist * 0.22);
+      const onDockFloor =
+        pos.x >= dockLeft &&
+        pos.x <= dockLeft + dockW &&
+        pos.y <= dockTop + dockH + 14;
+      const onBottomFloor = pos.y >= getBottomSnowSurfaceY(pos.x) - 40;
+      if (dist > 1 && (onDockFloor || onBottomFloor)) {
+        const taken = consumeSnowAt(pos.x, 14, dist * 0.22, pos.y);
         scrapeGathered += taken;
         emitSparks(
           pos.x,
-          getSnowSurfaceY(pos.x),
+          getSnowSurfaceY(pos.x, pos.y),
           -dx * 3,
           -15,
           Math.min(4, Math.max(1, Math.floor(dist / 5)))
         );
         if (scrapeGathered >= 10) {
           const r = 10;
-          const surfY = getSnowSurfaceY(pos.x);
+          const surfY = getSnowSurfaceY(pos.x, pos.y);
           const b = createBall(pos.x, surfY - r, r);
           b.grabbed = true;
           grabbedBall = b;
@@ -532,13 +623,10 @@
     grabbedBall.x = pos.x;
     grabbedBall.y = pos.y;
 
-    const floorY = dockTop + dockH - 2;
-    const surfY = getSnowSurfaceY(grabbedBall.x);
-    if (
-      grabbedBall.x >= dockLeft - grabbedBall.r * 0.5 &&
-      grabbedBall.x <= dockLeft + dockW + grabbedBall.r * 0.5 &&
-      grabbedBall.y + grabbedBall.r >= surfY - 4
-    ) {
+    const onDock = isOverDockSurface(grabbedBall.x, grabbedBall.y + grabbedBall.r);
+    const floorY = onDock ? dockTop + dockH - 2 : bgH;
+    const surfY = getSnowSurfaceY(grabbedBall.x, grabbedBall.y + grabbedBall.r);
+    if (grabbedBall.y + grabbedBall.r >= surfY - 4) {
       const prevY = grabbedBall.y;
       grabbedBall.y = Math.min(surfY - grabbedBall.r, floorY - grabbedBall.r);
       if (Math.abs(prevY - (surfY - grabbedBall.r)) < 40) {
@@ -547,7 +635,8 @@
         rollAndGrowBall(grabbedBall, dist, dir);
         // Re-clamp after radius growth so it stays strictly on top of the floor
         grabbedBall.y = Math.min(
-          getSnowSurfaceY(grabbedBall.x) - grabbedBall.r,
+          getSnowSurfaceY(grabbedBall.x, grabbedBall.y + grabbedBall.r) -
+            grabbedBall.r,
           floorY - grabbedBall.r
         );
       }
@@ -584,7 +673,7 @@
     const bladeX = plow.x + 44;
     const groundY = dockTop + dockH - 2;
 
-    // Continuously clear every snow column up to bladeX (leaving 0 snow behind)
+    // Continuously clear dock & bottom snow columns up to bladeX
     if (bladeX >= dockLeft) {
       const targetIdx = Math.min(
         cols - 1,
@@ -600,7 +689,18 @@
       }
     }
 
-    // Clear all snowballs & snowmen swept by the blade (including any off-dock balls once plow passes)
+    const bottomTargetIdx = Math.min(
+      bottomCols - 1,
+      Math.max(0, Math.floor((bladeX / Math.max(1, dockLeft + dockW)) * bottomCols))
+    );
+    for (let i = 0; i <= bottomTargetIdx; i++) {
+      if (bottomHeights[i] > 0.25 && Math.random() < 0.25) {
+        emitSparks(i * STEP, bgH - bottomHeights[i] * 0.5, 145, -70, 2, 1.2);
+      }
+      bottomHeights[i] = 0;
+    }
+
+    // Clear all snowballs & snowmen swept by the blade
     for (let i = balls.length - 1; i >= 0; i--) {
       const b = balls[i];
       if (b.x <= bladeX + b.r * 0.8) {
@@ -613,6 +713,7 @@
     if (plow.x > dockLeft + dockW + 130) {
       plow.active = false;
       for (let i = 0; i < cols; i++) heights[i] = 0;
+      for (let i = 0; i < bottomCols; i++) bottomHeights[i] = 0;
       balls.length = 0;
       snowClods.length = 0;
     }
@@ -742,7 +843,7 @@
   function updatePhysics(dt) {
     updatePlow(dt);
 
-    // 1. Snowbank slope relaxation
+    // 1. Snowbank slope relaxation (dock & bottom floor)
     for (let p = 0; p < 2; p++) {
       for (let i = 0; i < cols - 1; i++) {
         const diff = heights[i] - heights[i + 1];
@@ -754,6 +855,19 @@
           } else {
             heights[i] += transfer;
             heights[i + 1] -= transfer;
+          }
+        }
+      }
+      for (let i = 0; i < bottomCols - 1; i++) {
+        const diff = bottomHeights[i] - bottomHeights[i + 1];
+        if (Math.abs(diff) > 2.4) {
+          const transfer = (Math.abs(diff) - 2.4) * 0.22;
+          if (diff > 0) {
+            bottomHeights[i] -= transfer;
+            bottomHeights[i + 1] += transfer;
+          } else {
+            bottomHeights[i] += transfer;
+            bottomHeights[i + 1] -= transfer;
           }
         }
       }
@@ -773,9 +887,9 @@
         continue;
       }
 
-      const surfY = getSnowSurfaceY(c.x);
+      const surfY = getSnowSurfaceY(c.x, c.y);
       if (c.y >= surfY) {
-        depositSnowAt(c.x, 18, c.snowAmount * 0.9);
+        depositSnowAt(c.x, 18, c.snowAmount * 0.9, c.y);
         snowClods.splice(i, 1);
       }
     }
@@ -824,11 +938,9 @@
 
       if (b.vy > 0 && tryStackBall(b)) continue;
 
-      const floorY =
-        b.x >= dockLeft - b.r * 0.5 && b.x <= dockLeft + dockW + b.r * 0.5
-          ? dockTop + dockH - 2
-          : bgH - 4;
-      const surfY = getSnowSurfaceY(b.x);
+      const onDock = isOverDockSurface(b.x, b.y + b.r);
+      const floorY = onDock ? dockTop + dockH - 2 : bgH;
+      const surfY = getSnowSurfaceY(b.x, b.y + b.r);
       const maxY = Math.min(surfY - b.r, floorY - b.r);
       if (b.y >= maxY) {
         b.y = maxY;
@@ -846,7 +958,10 @@
         const dir = Math.sign(b.x - oldX) || 1;
         rollAndGrowBall(b, rolled, dir);
         // Re-clamp after radius growth so the ball never dips into the floor
-        b.y = Math.min(getSnowSurfaceY(b.x) - b.r, floorY - b.r);
+        b.y = Math.min(
+          getSnowSurfaceY(b.x, b.y + b.r) - b.r,
+          floorY - b.r
+        );
       } else {
         b.vx *= 1 - Math.min(0.4, dt * 0.4);
       }
@@ -974,6 +1089,49 @@
       bgCtx.fillStyle = "#9aa1ac";
       bgCtx.beginPath();
       bgCtx.arc(wx, -6, 2.5, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+
+    bgCtx.restore();
+  }
+
+  function drawBottomSnowbank() {
+    if (bottomCols < 2) return;
+    let maxH = 0;
+    for (let i = 0; i < bottomCols; i++) {
+      if (bottomHeights[i] > maxH) maxH = bottomHeights[i];
+    }
+    if (maxH < 0.35) return;
+
+    bgCtx.save();
+    bgCtx.beginPath();
+    bgCtx.moveTo(0, bgH);
+    bgCtx.lineTo(0, bgH - bottomHeights[0]);
+
+    for (let i = 0; i < bottomCols - 1; i++) {
+      const x0 = i * STEP;
+      const y0 = bgH - bottomHeights[i];
+      const x1 = (i + 1) * STEP;
+      const y1 = bgH - bottomHeights[i + 1];
+      bgCtx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    }
+
+    const lastX = (bottomCols - 1) * STEP;
+    const lastY = bgH - bottomHeights[bottomCols - 1];
+    bgCtx.lineTo(lastX, lastY);
+    bgCtx.lineTo(bgW, lastY);
+    bgCtx.lineTo(bgW, bgH);
+    bgCtx.closePath();
+
+    const grad = bgCtx.createLinearGradient(0, bgH - Math.max(40, maxH), 0, bgH);
+    grad.addColorStop(0, "#f4f4f2");
+    grad.addColorStop(0.6, "#e6e7e9");
+    grad.addColorStop(1, "#d0d3d8");
+    bgCtx.fillStyle = grad;
+    bgCtx.fill();
+
+    if (grainPattern) {
+      bgCtx.fillStyle = grainPattern;
       bgCtx.fill();
     }
 
@@ -1146,16 +1304,22 @@
         f.x +=
           (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
 
-        // Build snow up slowly on the floor when winter mode is on (paused while plow is clearing)
-        if (
-          !plow.active &&
-          f.x >= dockLeft &&
-          f.x <= dockLeft + dockW &&
-          f.y >= getSnowSurfaceY(f.x)
-        ) {
-          depositSnowAt(f.x, 12, 0.72);
-          f.y = -6;
-          f.x = Math.random() * bgW;
+        // Build snow up slowly on both the dock floor and the bottom of the screen
+        if (!plow.active) {
+          if (
+            f.x >= dockLeft &&
+            f.x <= dockLeft + dockW &&
+            f.y >= getSnowSurfaceY(f.x, f.y) &&
+            f.y <= dockTop + dockH + 8
+          ) {
+            depositSnowAt(f.x, 12, 0.72, f.y);
+            f.y = -6;
+            f.x = Math.random() * bgW;
+          } else if (f.y >= getBottomSnowSurfaceY(f.x)) {
+            depositSnowAt(f.x, 14, 0.85, bgH);
+            f.y = -6;
+            f.x = Math.random() * bgW;
+          }
         }
 
         if (f.y > bgH + 6) {
@@ -1173,6 +1337,7 @@
     }
 
     drawSnowbank();
+    drawBottomSnowbank();
 
     if (snowEnabled || plow.active) {
       const ordered = [...balls].sort((a, b) => b.y - a.y);

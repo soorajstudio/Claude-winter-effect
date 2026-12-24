@@ -94,13 +94,9 @@
   // Bottom viewport heightmap on bgCanvas (piles up falling snow along the bottom of the screen)
   let bottomCols = 0;
   let bottomHeights = new Float32Array(0);
-  // Greeting text-top snow heightmap ("Happy Christmas, Sooraj")
+  // Greeting text-top snow per-letter caps ("Happy Christmas, Sooraj")
   const greetingEl = document.querySelector("[data-new-page-greeting-text]");
-  let textLeft = 0,
-    textWidth = 0,
-    textTopY = 0;
-  let textCols = 0;
-  let textHeights = new Float32Array(0);
+  let letterSnows = [];
   let textSpillAccum = 0;
 
   // Snow sparks & plow spray particles
@@ -288,48 +284,58 @@
 
   function positionTextSnow() {
     if (!greetingEl) return;
-    const gRect = greetingEl.getBoundingClientRect();
     const bgRect = bgCanvas.getBoundingClientRect();
-    textLeft = gRect.left - bgRect.left;
-    textWidth = Math.max(40, gRect.width);
-    textTopY = gRect.top - bgRect.top + 6;
-    const newCols = Math.ceil(textWidth / STEP) + 1;
-    const next = new Float32Array(newCols);
-    if (textHeights.length > 0 && textCols > 1) {
-      for (let i = 0; i < newCols; i++) {
-        const oldIdx = Math.min(
-          textHeights.length - 1,
-          Math.round((i / Math.max(1, newCols - 1)) * (textHeights.length - 1))
-        );
-        next[i] = textHeights[oldIdx];
+    const cs = getComputedStyle(greetingEl);
+    bgCtx.save();
+    bgCtx.font =
+      cs.font && cs.font.trim()
+        ? cs.font
+        : `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const fontSizePx = parseFloat(cs.fontSize) || 36;
+    const refM = bgCtx.measureText("Hg");
+    const fontAscent = refM.fontBoundingBoxAscent || fontSizePx * 0.82;
+    const fontDescent = refM.fontBoundingBoxDescent || fontSizePx * 0.22;
+
+    const oldLetters = letterSnows;
+    const nextLetters = [];
+    const walker = document.createTreeWalker(
+      greetingEl,
+      NodeFilter.SHOW_TEXT,
+      null
+    );
+    const range = document.createRange();
+    let idx = 0;
+    let node;
+    while ((node = walker.nextNode())) {
+      const txt = node.nodeValue || "";
+      for (let i = 0; i < txt.length; i++) {
+        const ch = txt[i];
+        if (/\s/.test(ch)) continue;
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const r = range.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const lineMid = (r.top + r.bottom) * 0.5 - bgRect.top;
+        const baselineY = lineMid + (fontAscent - fontDescent) * 0.5;
+        const m = bgCtx.measureText(ch);
+        const ascent =
+          m.actualBoundingBoxAscent ||
+          (ch === ch.toUpperCase() ? fontAscent * 0.88 : fontAscent * 0.62);
+        const topY = baselineY - ascent;
+        const prevH =
+          oldLetters[idx] && oldLetters[idx].ch === ch ? oldLetters[idx].h : 0;
+        nextLetters.push({
+          ch,
+          x: r.left - bgRect.left,
+          w: r.width,
+          topY,
+          h: prevH
+        });
+        idx++;
       }
     }
-    textCols = newCols;
-    textHeights = next;
-  }
-
-  function getTextSnowSurfaceY(globalX) {
-    if (textCols === 0) return textTopY;
-    const localX = Math.max(0, Math.min(textWidth, globalX - textLeft));
-    const fIdx = Math.max(0, Math.min(textCols - 1, localX / STEP));
-    const i0 = Math.floor(fIdx);
-    const i1 = Math.min(textCols - 1, i0 + 1);
-    const frac = fIdx - i0;
-    const h = textHeights[i0] * (1 - frac) + textHeights[i1] * frac;
-    return textTopY - h;
-  }
-
-  function depositTextSnowAt(globalX, radiusPx, depthToAdd) {
-    if (textCols === 0) return;
-    const localX = globalX - textLeft;
-    const iMin = Math.max(0, Math.floor((localX - radiusPx) / STEP));
-    const iMax = Math.min(textCols - 1, Math.ceil((localX + radiusPx) / STEP));
-    for (let i = iMin; i <= iMax; i++) {
-      const dist = Math.abs(i * STEP - localX);
-      if (dist >= radiusPx) continue;
-      const weight = Math.cos((dist / radiusPx) * Math.PI * 0.5);
-      textHeights[i] = Math.min(18, textHeights[i] + depthToAdd * weight);
-    }
+    bgCtx.restore();
+    letterSnows = nextLetters;
   }
 
   function isOverDockSurface(globalX, yHint) {
@@ -1184,24 +1190,23 @@
     // 1. Natural snowbank physics (angle of repose + curvature rounding)
     relaxHeightmap(heights, cols);
     relaxHeightmap(bottomHeights, bottomCols);
-    if (textCols > 2) {
-      relaxHeightmap(textHeights, textCols);
-      const maxTextSnow = 9.5;
-      for (let i = 0; i < textCols; i++) {
-        const edgeLimit = i === 0 || i === textCols - 1 ? 1.5 : maxTextSnow;
-        if (textHeights[i] > edgeLimit) {
-          const spill = (textHeights[i] - edgeLimit) * 0.4;
-          textHeights[i] -= spill;
+    if (letterSnows.length > 0) {
+      for (let i = 0; i < letterSnows.length; i++) {
+        const L = letterSnows[i];
+        const maxCap = Math.min(7.5, Math.max(3.2, L.w * 0.42));
+        if (L.h > maxCap) {
+          const spill = (L.h - maxCap) * 0.35;
+          L.h -= spill;
           textSpillAccum += spill;
-          if (textSpillAccum >= 1.4 && snowClods.length < 220) {
-            const amount = Math.min(textSpillAccum, 2.4);
+          if (textSpillAccum >= 1.2 && snowClods.length < 220) {
+            const amount = Math.min(textSpillAccum, 2.2);
             textSpillAccum -= amount;
             snowClods.push({
-              x: textLeft + i * STEP + (Math.random() - 0.5) * 4,
-              y: textTopY - textHeights[i] + 2,
-              vx: (Math.random() - 0.5) * 26,
-              vy: 12 + Math.random() * 18,
-              r: 1.5 + Math.random() * 1.4,
+              x: L.x + L.w * 0.5 + (Math.random() - 0.5) * L.w * 0.7,
+              y: L.topY - L.h + 1,
+              vx: (Math.random() - 0.5) * 28,
+              vy: 14 + Math.random() * 18,
+              r: 1.4 + Math.random() * 1.3,
               snowAmount: amount * 0.85,
               ignoreDock: false,
               shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
@@ -1561,46 +1566,36 @@
   }
 
   function drawTextSnow() {
-    if (textCols < 2) return;
-    let maxH = 0;
-    for (let i = 0; i < textCols; i++) {
-      if (textHeights[i] > maxH) maxH = textHeights[i];
-    }
-    if (maxH < 0.35) return;
-
+    if (letterSnows.length === 0) return;
     bgCtx.save();
-    bgCtx.beginPath();
-    bgCtx.moveTo(textLeft, textTopY + 1);
-    bgCtx.lineTo(textLeft, textTopY - textHeights[0]);
+    for (let i = 0; i < letterSnows.length; i++) {
+      const L = letterSnows[i];
+      if (L.h < 0.4) continue;
+      const x0 = L.x + 0.5;
+      const x1 = L.x + L.w - 0.5;
+      if (x1 <= x0 + 1) continue;
+      const midX = (x0 + x1) * 0.5;
+      const baseY = L.topY + 1.5;
+      const peakY = L.topY - L.h;
 
-    for (let i = 0; i < textCols - 1; i++) {
-      const x0 = textLeft + i * STEP;
-      const y0 = textTopY - textHeights[i];
-      const x1 = textLeft + Math.min(textWidth, (i + 1) * STEP);
-      const y1 = textTopY - textHeights[i + 1];
-      bgCtx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
-    }
+      bgCtx.beginPath();
+      bgCtx.moveTo(x0, baseY);
+      bgCtx.quadraticCurveTo(x0, peakY + L.h * 0.45, midX, peakY);
+      bgCtx.quadraticCurveTo(x1, peakY + L.h * 0.45, x1, baseY);
+      bgCtx.quadraticCurveTo(midX, baseY + 1.2, x0, baseY);
+      bgCtx.closePath();
 
-    const lastX = textLeft + Math.min(textWidth, (textCols - 1) * STEP);
-    const lastY = textTopY - textHeights[textCols - 1];
-    bgCtx.lineTo(lastX, lastY);
-    bgCtx.lineTo(textLeft + textWidth, textTopY + 1);
-    bgCtx.closePath();
-
-    const grad = bgCtx.createLinearGradient(0, textTopY - 12, 0, textTopY + 1);
-    grad.addColorStop(0, "#f5f5f3");
-    grad.addColorStop(1, "#dfe1e5");
-    bgCtx.fillStyle = grad;
-    bgCtx.fill();
-
-    if (grainPattern) {
-      bgCtx.fillStyle = grainPattern;
+      const grad = bgCtx.createLinearGradient(0, peakY, 0, baseY + 1);
+      grad.addColorStop(0, "#f7f7f5");
+      grad.addColorStop(1, "#dfe2e6");
+      bgCtx.fillStyle = grad;
       bgCtx.fill();
-    }
 
-    bgCtx.strokeStyle = "rgba(255, 255, 255, 0.5)";
-    bgCtx.lineWidth = 1;
-    bgCtx.stroke();
+      if (grainPattern) {
+        bgCtx.fillStyle = grainPattern;
+        bgCtx.fill();
+      }
+    }
     bgCtx.restore();
   }
 
@@ -1801,17 +1796,25 @@
         f.x +=
           (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
 
-        // Build snow up on the greeting text, dock floor, and bottom of the screen
+        // Build snow up on individual greeting letters, dock floor, and bottom of the screen
         if (!plow.active) {
-          if (
-            textCols > 0 &&
-            f.x >= textLeft + 3 &&
-            f.x <= textLeft + textWidth - 3 &&
-            f.y >= getTextSnowSurfaceY(f.x) &&
-            f.y <= textTopY + 4 &&
-            Math.random() < 0.65
-          ) {
-            depositTextSnowAt(f.x, 10, 0.85);
+          let hitLetter = null;
+          if (letterSnows.length > 0 && Math.random() < 0.72) {
+            for (let li = 0; li < letterSnows.length; li++) {
+              const L = letterSnows[li];
+              if (
+                f.x >= L.x &&
+                f.x <= L.x + L.w &&
+                f.y >= L.topY - L.h &&
+                f.y <= L.topY + 5
+              ) {
+                hitLetter = L;
+                break;
+              }
+            }
+          }
+          if (hitLetter) {
+            hitLetter.h = Math.min(11, hitLetter.h + 1.05);
             f.y = -6;
             f.x = Math.random() * bgW;
           } else if (

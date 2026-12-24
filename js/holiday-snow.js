@@ -229,10 +229,10 @@
     dockH = 148;
 
     dockLeft = compRect.left - bgRect.left;
-    dockTop = compRect.top - bgRect.top - dockH + 6;
+    dockTop = compRect.top - bgRect.top - dockH + 10;
 
     const relLeft = compRect.left - parentRect.left;
-    const relTop = compRect.top - parentRect.top - dockH + 6;
+    const relTop = compRect.top - parentRect.top - dockH + 10;
 
     dockCanvas.style.width = dockW + "px";
     dockCanvas.style.height = dockH + "px";
@@ -529,7 +529,7 @@
   function findBallAt(x, y) {
     for (let i = balls.length - 1; i >= 0; i--) {
       const b = balls[i];
-      if (Math.hypot(x - b.x, y - b.y) <= Math.max(20, b.r + 8)) {
+      if (Math.hypot(x - b.x, y - b.y) <= Math.max(24, b.r + 12)) {
         return b;
       }
     }
@@ -538,9 +538,37 @@
 
   window.addEventListener("pointerdown", (e) => {
     if (!snowEnabled || e.button !== 0) return;
-    if (isInteractiveUI(e.target)) return;
+    if (
+      e.target &&
+      e.target.closest &&
+      e.target.closest(
+        'button, a, input, textarea, select, [role="button"], [contenteditable="true"]'
+      )
+    ) {
+      return;
+    }
 
     const pos = toCanvasCoords(e);
+    lastPointerX = pos.x;
+    lastPointerY = pos.y;
+    pointerVX = 0;
+    pointerVY = 0;
+
+    // Always check snowballs FIRST so single-click selection works reliably even near the dock edge
+    const hit = findBallAt(pos.x, pos.y);
+    if (hit) {
+      e.preventDefault();
+      detachBall(hit);
+      hit.grabbed = true;
+      hit.vx = 0;
+      hit.vy = 0;
+      grabbedBall = hit;
+      scrapingFloor = false;
+      document.body.style.cursor = "grabbing";
+      return;
+    }
+
+    if (isInteractiveUI(e.target)) return;
     if (
       pos.y > dockTop + dockH + 4 &&
       pos.x >= dockLeft &&
@@ -549,20 +577,7 @@
       return;
     }
 
-    lastPointerX = pos.x;
-    lastPointerY = pos.y;
-    pointerVX = 0;
-    pointerVY = 0;
-
-    const hit = findBallAt(pos.x, pos.y);
-    if (hit) {
-      detachBall(hit);
-      hit.grabbed = true;
-      hit.vx = 0;
-      hit.vy = 0;
-      grabbedBall = hit;
-      scrapingFloor = false;
-    } else if (
+    if (
       (pos.x >= dockLeft &&
         pos.x <= dockLeft + dockW &&
         pos.y >= getSnowSurfaceY(pos.x, pos.y) - 26 &&
@@ -1149,22 +1164,33 @@
     dockCtx.save();
     dockCtx.beginPath();
     const bottomY = dockH - 2;
-    dockCtx.moveTo(0, bottomY);
-    dockCtx.lineTo(0, bottomY - heights[0]);
+    const cornerPad = 14;
+    const getTaperedH = (i) => {
+      const x = i * STEP;
+      const dEdge = Math.min(x, dockW - x);
+      const t = Math.min(1, Math.max(0, dEdge / cornerPad));
+      const smooth = t * (2 - t);
+      return heights[i] * (0.25 + 0.75 * smooth);
+    };
+
+    // Rounded left edge hugging the chat box's rounded corner
+    dockCtx.moveTo(4, bottomY);
+    dockCtx.quadraticCurveTo(0, bottomY, 0, bottomY - Math.min(6, getTaperedH(0)));
+    dockCtx.lineTo(0, bottomY - getTaperedH(0));
 
     for (let i = 0; i < cols - 1; i++) {
       const x0 = i * STEP;
-      const y0 = bottomY - heights[i];
+      const y0 = bottomY - getTaperedH(i);
       const x1 = (i + 1) * STEP;
-      const y1 = bottomY - heights[i + 1];
+      const y1 = bottomY - getTaperedH(i + 1);
       dockCtx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
     }
 
-    const lastX = (cols - 1) * STEP;
-    const lastY = bottomY - heights[cols - 1];
+    const lastX = Math.min(dockW, (cols - 1) * STEP);
+    const lastY = bottomY - getTaperedH(cols - 1);
     dockCtx.lineTo(lastX, lastY);
     dockCtx.lineTo(dockW, lastY);
-    dockCtx.lineTo(dockW, bottomY);
+    dockCtx.quadraticCurveTo(dockW, bottomY, dockW - 4, bottomY);
     dockCtx.closePath();
 
     const grad = dockCtx.createLinearGradient(0, bottomY - 60, 0, bottomY);

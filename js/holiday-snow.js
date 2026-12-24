@@ -969,10 +969,10 @@
           leftSpillAccum -= amount;
           if (snowClods.length < 200) {
             snowClods.push({
-              x: dockLeft - 10,
-              y: dockTop + dockFlatBottom + 6,
-              vx: -20 - Math.random() * 24,
-              vy: 18 + Math.random() * 28,
+              x: dockLeft - 1,
+              y: dockTop + dockFlatBottom + dockCornerR * 0.55,
+              vx: -4 - Math.random() * 8,
+              vy: 18 + Math.random() * 24,
               r: 2.0 + Math.random() * 2.0,
               snowAmount: amount * 0.9,
               ignoreDock: true,
@@ -991,10 +991,10 @@
           rightSpillAccum -= amount;
           if (snowClods.length < 200) {
             snowClods.push({
-              x: dockLeft + dockW + 10,
-              y: dockTop + dockFlatBottom + 6,
-              vx: 20 + Math.random() * 24,
-              vy: 18 + Math.random() * 28,
+              x: dockLeft + dockW + 1,
+              y: dockTop + dockFlatBottom + dockCornerR * 0.55,
+              vx: 4 + Math.random() * 8,
+              vy: 18 + Math.random() * 24,
               r: 2.0 + Math.random() * 2.0,
               snowAmount: amount * 0.9,
               ignoreDock: true,

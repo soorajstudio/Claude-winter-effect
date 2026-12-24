@@ -414,6 +414,7 @@
   // Pointer interaction (only active when winter mode is ON)
   let grabbedBall = null;
   let scrapingFloor = false;
+  let scrapeGathered = 0;
   let lastPointerX = 0;
   let lastPointerY = 0;
   let pointerVX = 0;
@@ -479,18 +480,14 @@
     } else if (
       pos.x >= dockLeft &&
       pos.x <= dockLeft + dockW &&
-      pos.y >= getSnowSurfaceY(pos.x) - 6 &&
+      pos.y >= getSnowSurfaceY(pos.x) - 26 &&
       pos.y <= dockTop + dockH + 4
     ) {
       scrapingFloor = true;
+      scrapeGathered = 0;
       emitSparks(pos.x, getSnowSurfaceY(pos.x), 0, -25, 4);
-    } else {
-      const b = createBall(pos.x, pos.y, 12 + Math.random() * 2.5);
-      b.grabbed = true;
-      grabbedBall = b;
-      scrapingFloor = false;
+      document.body.style.cursor = "grabbing";
     }
-    document.body.style.cursor = "grabbing";
   });
 
   window.addEventListener("pointermove", (e) => {
@@ -502,7 +499,8 @@
     if (scrapingFloor) {
       const dist = Math.hypot(dx, dy);
       if (dist > 1 && pos.x >= dockLeft && pos.x <= dockLeft + dockW) {
-        consumeSnowAt(pos.x, 14, dist * 0.22);
+        const taken = consumeSnowAt(pos.x, 14, dist * 0.22);
+        scrapeGathered += taken;
         emitSparks(
           pos.x,
           getSnowSurfaceY(pos.x),
@@ -510,6 +508,16 @@
           -15,
           Math.min(4, Math.max(1, Math.floor(dist / 5)))
         );
+        if (scrapeGathered >= 10) {
+          const r = 10;
+          const surfY = getSnowSurfaceY(pos.x);
+          const b = createBall(pos.x, surfY - r, r);
+          b.grabbed = true;
+          grabbedBall = b;
+          scrapingFloor = false;
+          scrapeGathered = 0;
+          emitSparks(pos.x, surfY, 0, -35, 6);
+        }
       }
       lastPointerX = pos.x;
       lastPointerY = pos.y;

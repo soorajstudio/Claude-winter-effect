@@ -914,15 +914,19 @@
     }
   }
 
+  let leftSpillAccum = 0;
+  let rightSpillAccum = 0;
+
   function updatePhysics(dt) {
     updatePlow(dt);
 
-    // 1. Snowbank slope relaxation (dock & bottom floor)
-    for (let p = 0; p < 2; p++) {
+    // 1. Snowbank angle-of-repose relaxation (natural ~22deg snow slopes)
+    const maxSlope = 1.6;
+    for (let p = 0; p < 6; p++) {
       for (let i = 0; i < cols - 1; i++) {
         const diff = heights[i] - heights[i + 1];
-        if (Math.abs(diff) > 2.4) {
-          const transfer = (Math.abs(diff) - 2.4) * 0.22;
+        if (Math.abs(diff) > maxSlope) {
+          const transfer = (Math.abs(diff) - maxSlope) * 0.25;
           if (diff > 0) {
             heights[i] -= transfer;
             heights[i + 1] += transfer;
@@ -934,8 +938,8 @@
       }
       for (let i = 0; i < bottomCols - 1; i++) {
         const diff = bottomHeights[i] - bottomHeights[i + 1];
-        if (Math.abs(diff) > 2.4) {
-          const transfer = (Math.abs(diff) - 2.4) * 0.22;
+        if (Math.abs(diff) > maxSlope) {
+          const transfer = (Math.abs(diff) - maxSlope) * 0.25;
           if (diff > 0) {
             bottomHeights[i] -= transfer;
             bottomHeights[i + 1] += transfer;
@@ -947,38 +951,48 @@
       }
     }
 
-    // 1b. Edge avalanche / spill physics: excess snow at the chat box edges spills off onto the bottom floor
-    const maxEdgeSnow = 6;
+    // 1b. Gentle edge spill: excess snow at the chat box lip trickles down cleanly onto the bottom floor
+    const maxEdgeSnow = 4;
     if (cols > 2 && !plow.active) {
       if (heights[0] > maxEdgeSnow) {
-        const spill = (heights[0] - maxEdgeSnow) * 0.28;
+        const spill = (heights[0] - maxEdgeSnow) * 0.35;
         heights[0] -= spill;
-        if (snowClods.length < 220 && spill > 0.15) {
-          snowClods.push({
-            x: dockLeft - 2,
-            y: dockTop + dockFlatBottom + dockCornerR * 0.4 - Math.random() * heights[0],
-            vx: -18 - Math.random() * 32,
-            vy: 15 + Math.random() * 35,
-            r: 2.0 + Math.random() * 2.5,
-            snowAmount: spill * 0.85,
-            shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
-          });
+        leftSpillAccum += spill;
+        if (leftSpillAccum >= 2.2) {
+          const amount = Math.min(leftSpillAccum, 3.5);
+          leftSpillAccum -= amount;
+          if (snowClods.length < 180) {
+            snowClods.push({
+              x: dockLeft - 1,
+              y: dockTop + dockFlatBottom + 4,
+              vx: -5 - Math.random() * 10,
+              vy: 12 + Math.random() * 18,
+              r: 1.8 + Math.random() * 1.6,
+              snowAmount: amount * 0.8,
+              shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+            });
+          }
         }
       }
       const last = cols - 1;
       if (heights[last] > maxEdgeSnow) {
-        const spill = (heights[last] - maxEdgeSnow) * 0.28;
+        const spill = (heights[last] - maxEdgeSnow) * 0.35;
         heights[last] -= spill;
-        if (snowClods.length < 220 && spill > 0.15) {
-          snowClods.push({
-            x: dockLeft + dockW + 2,
-            y: dockTop + dockFlatBottom + dockCornerR * 0.4 - Math.random() * heights[last],
-            vx: 18 + Math.random() * 32,
-            vy: 15 + Math.random() * 35,
-            r: 2.0 + Math.random() * 2.5,
-            snowAmount: spill * 0.85,
-            shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
-          });
+        rightSpillAccum += spill;
+        if (rightSpillAccum >= 2.2) {
+          const amount = Math.min(rightSpillAccum, 3.5);
+          rightSpillAccum -= amount;
+          if (snowClods.length < 180) {
+            snowClods.push({
+              x: dockLeft + dockW + 1,
+              y: dockTop + dockFlatBottom + 4,
+              vx: 5 + Math.random() * 10,
+              vy: 12 + Math.random() * 18,
+              r: 1.8 + Math.random() * 1.6,
+              snowAmount: amount * 0.8,
+              shade: Math.random() > 0.45 ? "#f2f1ed" : "#e3e4e8"
+            });
+          }
         }
       }
     }

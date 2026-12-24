@@ -5,7 +5,7 @@
   const dockCanvas = document.querySelector('canvas[dir="ltr"]');
   const dockEl = document.getElementById("dock");
   const toggleBtn = document.querySelector(
-    'button[aria-label*="snow" i]:not(#btn-snowplow)'
+    'button[aria-label="Turn snow on"], button[aria-label="Turn snow off"]'
   );
   const auroraBtn = document.getElementById("btn-aurora");
   const snowplowBtn = document.getElementById("btn-snowplow");

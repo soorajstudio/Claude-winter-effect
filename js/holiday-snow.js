@@ -94,10 +94,6 @@
   // Bottom viewport heightmap on bgCanvas (piles up falling snow along the bottom of the screen)
   let bottomCols = 0;
   let bottomHeights = new Float32Array(0);
-  // Greeting text-top snow per-letter caps ("Happy Christmas, Sooraj")
-  const greetingEl = document.querySelector("[data-new-page-greeting-text]");
-  let letterSnows = [];
-  let textSpillAccum = 0;
 
   // Snow sparks & plow spray particles
   const sparks = [];
@@ -243,6 +239,7 @@
     return dockCornerR - Math.sqrt(Math.max(0, dockCornerR * dockCornerR - dx * dx));
   }
 
+  let greetingOffsetY = 0;
   function positionDockCanvas() {
     if (!dockEl) return;
     const composer =
@@ -256,6 +253,15 @@
 
     const parsedR = parseFloat(getComputedStyle(roundedBox).borderTopLeftRadius);
     dockCornerR = Number.isFinite(parsedR) && parsedR > 2 ? Math.min(28, parsedR) : 18;
+
+    const greetingWrap = document.querySelector('[data-testid="greeting"]');
+    if (greetingWrap) {
+      const gwRect = greetingWrap.getBoundingClientRect();
+      const naturalCenterY = (gwRect.top + gwRect.bottom) * 0.5 - greetingOffsetY;
+      const targetCenterY = compRect.top * 0.5;
+      greetingOffsetY = Math.round(targetCenterY - naturalCenterY);
+      greetingWrap.style.transform = "translateY(" + greetingOffsetY + "px)";
+    }
 
     dockW = Math.max(280, Math.round(compRect.width || 656));
     dockH = 168;
@@ -279,63 +285,6 @@
     dockCtx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
 
     initHeightmap(dockW);
-    positionTextSnow();
-  }
-
-  function positionTextSnow() {
-    if (!greetingEl) return;
-    const bgRect = bgCanvas.getBoundingClientRect();
-    const cs = getComputedStyle(greetingEl);
-    bgCtx.save();
-    bgCtx.font =
-      cs.font && cs.font.trim()
-        ? cs.font
-        : `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    const fontSizePx = parseFloat(cs.fontSize) || 36;
-    const refM = bgCtx.measureText("Hg");
-    const fontAscent = refM.fontBoundingBoxAscent || fontSizePx * 0.82;
-    const fontDescent = refM.fontBoundingBoxDescent || fontSizePx * 0.22;
-
-    const oldLetters = letterSnows;
-    const nextLetters = [];
-    const walker = document.createTreeWalker(
-      greetingEl,
-      NodeFilter.SHOW_TEXT,
-      null
-    );
-    const range = document.createRange();
-    let idx = 0;
-    let node;
-    while ((node = walker.nextNode())) {
-      const txt = node.nodeValue || "";
-      for (let i = 0; i < txt.length; i++) {
-        const ch = txt[i];
-        if (/\s/.test(ch)) continue;
-        range.setStart(node, i);
-        range.setEnd(node, i + 1);
-        const r = range.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        const lineMid = (r.top + r.bottom) * 0.5 - bgRect.top;
-        const baselineY = lineMid + (fontAscent - fontDescent) * 0.5;
-        const m = bgCtx.measureText(ch);
-        const ascent =
-          m.actualBoundingBoxAscent ||
-          (ch === ch.toUpperCase() ? fontAscent * 0.88 : fontAscent * 0.62);
-        const topY = baselineY - ascent;
-        const prevH =
-          oldLetters[idx] && oldLetters[idx].ch === ch ? oldLetters[idx].h : 0;
-        nextLetters.push({
-          ch,
-          x: r.left - bgRect.left,
-          w: r.width,
-          topY,
-          h: prevH
-        });
-        idx++;
-      }
-    }
-    bgCtx.restore();
-    letterSnows = nextLetters;
   }
 
   function isOverDockSurface(globalX, yHint) {
@@ -1188,31 +1137,6 @@
     // 1. Natural snowbank physics (angle of repose + curvature rounding)
     relaxHeightmap(heights, cols);
     relaxHeightmap(bottomHeights, bottomCols);
-    if (letterSnows.length > 0) {
-      for (let i = 0; i < letterSnows.length; i++) {
-        const L = letterSnows[i];
-        const maxCap = Math.min(7.5, Math.max(3.2, L.w * 0.42));
-        if (L.h > maxCap) {
-          const spill = (L.h - maxCap) * 0.35;
-          L.h -= spill;
-          textSpillAccum += spill;
-          if (textSpillAccum >= 1.2 && snowClods.length < 220) {
-            const amount = Math.min(textSpillAccum, 2.2);
-            textSpillAccum -= amount;
-            snowClods.push({
-              x: L.x + L.w * 0.5 + (Math.random() - 0.5) * L.w * 0.7,
-              y: L.topY - L.h + 1,
-              vx: (Math.random() - 0.5) * 28,
-              vy: 14 + Math.random() * 18,
-              r: 1.4 + Math.random() * 1.3,
-              snowAmount: amount * 0.85,
-              ignoreDock: false,
-              shade: Math.random() > 0.45 ? "#f5f4f0" : "#e6e7eb"
-            });
-          }
-        }
-      }
-    }
 
     // 1b. Gentle edge spill: excess snow at the chat box lip cascades down onto the bottom floor
     const maxEdgeSnow = 4;
@@ -1563,40 +1487,6 @@
     bgCtx.restore();
   }
 
-  function drawTextSnow() {
-    if (letterSnows.length === 0) return;
-    bgCtx.save();
-    for (let i = 0; i < letterSnows.length; i++) {
-      const L = letterSnows[i];
-      if (L.h < 0.4) continue;
-      const x0 = L.x + 0.5;
-      const x1 = L.x + L.w - 0.5;
-      if (x1 <= x0 + 1) continue;
-      const midX = (x0 + x1) * 0.5;
-      const baseY = L.topY + 1.5;
-      const peakY = L.topY - L.h;
-
-      bgCtx.beginPath();
-      bgCtx.moveTo(x0, baseY);
-      bgCtx.quadraticCurveTo(x0, peakY + L.h * 0.45, midX, peakY);
-      bgCtx.quadraticCurveTo(x1, peakY + L.h * 0.45, x1, baseY);
-      bgCtx.quadraticCurveTo(midX, baseY + 1.2, x0, baseY);
-      bgCtx.closePath();
-
-      const grad = bgCtx.createLinearGradient(0, peakY, 0, baseY + 1);
-      grad.addColorStop(0, "#f7f7f5");
-      grad.addColorStop(1, "#dfe2e6");
-      bgCtx.fillStyle = grad;
-      bgCtx.fill();
-
-      if (grainPattern) {
-        bgCtx.fillStyle = grainPattern;
-        bgCtx.fill();
-      }
-    }
-    bgCtx.restore();
-  }
-
   function drawSnowbank() {
     if (cols < 2) return;
     let maxH = 0;
@@ -1782,28 +1672,9 @@
         f.x +=
           (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
 
-        // Build snow up on individual greeting letters, dock floor, and bottom of the screen only where flakes land
+        // Build snow up on dock floor and bottom of the screen only where flakes land
         if (!plow.active) {
-          let hitLetter = null;
-          if (letterSnows.length > 0 && Math.random() < 0.72) {
-            for (let li = 0; li < letterSnows.length; li++) {
-              const L = letterSnows[li];
-              if (
-                f.x >= L.x &&
-                f.x <= L.x + L.w &&
-                f.y >= L.topY - L.h &&
-                f.y <= L.topY + 5
-              ) {
-                hitLetter = L;
-                break;
-              }
-            }
-          }
-          if (hitLetter) {
-            hitLetter.h = Math.min(11, hitLetter.h + 0.65 + f.r * 0.25);
-            f.y = -6;
-            f.x = Math.random() * bgW;
-          } else if (
+          if (
             f.x >= dockLeft &&
             f.x <= dockLeft + dockW &&
             f.y >= getSnowSurfaceY(f.x, f.y) &&
@@ -1835,7 +1706,6 @@
 
     drawSnowbank();
     drawBottomSnowbank();
-    drawTextSnow();
 
     if (snowEnabled || plow.active) {
       const ordered = [...balls].sort((a, b) => b.y - a.y);

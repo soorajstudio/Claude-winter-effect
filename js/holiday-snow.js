@@ -47,7 +47,7 @@
   const flakes = [];
   function initFlakes(w, h) {
     flakes.length = 0;
-    const count = Math.min(180, Math.max(85, Math.floor((w * h) / 10000)));
+    const count = Math.min(260, Math.max(130, Math.floor((w * h) / 6500)));
     for (let i = 0; i < count; i++) {
       flakes.push({
         x: Math.random() * w,
@@ -1784,12 +1784,24 @@
     }
 
     if (snowEnabled) {
+      // Gentle uniform snowfall buildup across the entire dock and bottom floor so the whole area fills evenly
+      if (!plow.active) {
+        const dockFillRate = 2.4 * dt;
+        for (let i = 1; i < cols - 1; i++) {
+          if (heights[i] < 24) heights[i] = Math.min(24, heights[i] + dockFillRate);
+        }
+        const botFillRate = 2.8 * dt;
+        for (let i = 0; i < bottomCols; i++) {
+          if (bottomHeights[i] < 32) bottomHeights[i] = Math.min(32, bottomHeights[i] + botFillRate);
+        }
+      }
+
       for (const f of flakes) {
         f.y += f.vy * dt;
         f.x +=
           (f.vx + wind + Math.sin(timeSec * f.freq + f.phase) * f.amp) * dt;
 
-        // Build snow up slowly on the greeting text, dock floor, and bottom of the screen
+        // Build snow up on the greeting text, dock floor, and bottom of the screen
         if (!plow.active) {
           if (
             textCols > 0 &&
@@ -1799,7 +1811,7 @@
             f.y <= textTopY + 4 &&
             Math.random() < 0.65
           ) {
-            depositTextSnowAt(f.x, 8, 0.65);
+            depositTextSnowAt(f.x, 10, 0.85);
             f.y = -6;
             f.x = Math.random() * bgW;
           } else if (
@@ -1808,11 +1820,11 @@
             f.y >= getSnowSurfaceY(f.x, f.y) &&
             f.y <= dockTop + dockH + 8
           ) {
-            depositSnowAt(f.x, 12, 0.72, f.y);
+            depositSnowAt(f.x, 22, 1.35, f.y);
             f.y = -6;
             f.x = Math.random() * bgW;
           } else if (f.y >= getBottomSnowSurfaceY(f.x)) {
-            depositSnowAt(f.x, 14, 0.85, bgH);
+            depositSnowAt(f.x, 26, 1.5, bgH);
             f.y = -6;
             f.x = Math.random() * bgW;
           }
